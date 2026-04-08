@@ -1,36 +1,59 @@
-import {App, PluginSettingTab, Setting} from "obsidian";
-import MyPlugin from "./main";
+import { App, PluginSettingTab, Setting } from "obsidian";
+import type CSVEditorPlugin from "./main";
 
-export interface MyPluginSettings {
-	mySetting: string;
+export interface CSVEditorSettings {
+	delimiter: string;
+	autoSave: boolean;
+	autoSaveDelay: number;
 }
 
-export const DEFAULT_SETTINGS: MyPluginSettings = {
-	mySetting: 'default'
-}
+export const DEFAULT_SETTINGS: CSVEditorSettings = {
+	delimiter: ",",
+	autoSave: true,
+	autoSaveDelay: 300,
+};
 
-export class SampleSettingTab extends PluginSettingTab {
-	plugin: MyPlugin;
+export class CSVEditorSettingTab extends PluginSettingTab {
+	plugin: CSVEditorPlugin;
 
-	constructor(app: App, plugin: MyPlugin) {
+	constructor(app: App, plugin: CSVEditorPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
 	}
 
 	display(): void {
-		const {containerEl} = this;
-
+		const { containerEl } = this;
 		containerEl.empty();
 
-		new Setting(containerEl)
-			.setName('Settings #1')
-			.setDesc('It\'s a secret')
-			.addText(text => text
-				.setPlaceholder('Enter your secret')
-				.setValue(this.plugin.settings.mySetting)
+		new Setting(containerEl).setName("Delimiter").setDesc("Character used to separate CSV fields").addDropdown((dropdown) =>
+			dropdown
+				.addOptions({ ",": "Comma (,)", ";": "Semicolon (;)", "\t": "Tab", "|": "Pipe (|)" })
+				.setValue(this.plugin.settings.delimiter)
 				.onChange(async (value) => {
-					this.plugin.settings.mySetting = value;
+					this.plugin.settings.delimiter = value;
 					await this.plugin.saveSettings();
-				}));
+				}),
+		);
+
+		new Setting(containerEl).setName("Auto-save").setDesc("Automatically save changes to CSV files").addToggle((toggle) =>
+			toggle.setValue(this.plugin.settings.autoSave).onChange(async (value) => {
+				this.plugin.settings.autoSave = value;
+				await this.plugin.saveSettings();
+			}),
+		);
+
+		new Setting(containerEl)
+			.setName("Auto-save delay")
+			.setDesc("Delay in milliseconds before auto-saving (100-2000ms)")
+			.addSlider((slider) =>
+				slider
+					.setLimits(100, 2000, 100)
+					.setValue(this.plugin.settings.autoSaveDelay)
+					.setDynamicTooltip()
+					.onChange(async (value) => {
+						this.plugin.settings.autoSaveDelay = value;
+						await this.plugin.saveSettings();
+					}),
+			);
 	}
 }

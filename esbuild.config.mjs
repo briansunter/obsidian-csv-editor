@@ -32,6 +32,7 @@ const context = await esbuild.context({
 		"@lezer/highlight",
 		"@lezer/lr",
 		...builtinModules],
+	loader: { '.tsx': 'tsx', '.ts': 'ts', '.css': 'css' },
 	format: "cjs",
 	target: "es2018",
 	logLevel: "info",
