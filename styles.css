@@ -10,10 +10,99 @@ CSV Editor plugin styles
 
 .csv-editor-container {
 	height: 100%;
+	display: flex;
+	flex-direction: column;
 }
 
-.csv-editor-container .rdg {
+.csv-editor-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+
+.csv-editor-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.csv-editor-toolbar button {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	padding: 6px 10px;
+	cursor: pointer;
+}
+
+.csv-editor-toolbar button:hover:not(:disabled) {
+	background: var(--interactive-hover);
+}
+
+.csv-editor-toolbar button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.csv-editor-grid {
+	flex: 1;
+	min-height: 0;
+}
+
+.csv-editor-grid .rdg {
 	height: 100%;
+}
+
+.csv-empty-state {
+	padding: 16px;
+	color: var(--text-muted);
+}
+
+.csv-modal-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 200;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(0, 0, 0, 0.4);
+}
+
+.csv-modal {
+	min-width: 280px;
+	max-width: min(420px, calc(100vw - 32px));
+	padding: 16px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	background: var(--background-primary);
+	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.2);
+}
+
+.csv-modal-label {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	color: var(--text-normal);
+}
+
+.csv-modal-label input {
+	width: 100%;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary-alt);
+	color: var(--text-normal);
+	padding: 8px 10px;
+}
+
+.csv-modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 16px;
 }
 
 /* Light theme — map Obsidian CSS vars to react-data-grid */
@@ -26,8 +115,8 @@ CSV Editor plugin styles
 	--rdg-header-background-color: var(--background-secondary);
 	--rdg-header-draggable-background-color: var(--background-modifier-hover);
 	--rdg-row-hover-background-color: var(--background-modifier-hover);
-	--rdg-row-selected-background-color: hsl(from var(--interactive-accent) h s 90%);
-	--rdg-row-selected-hover-background-color: hsl(from var(--interactive-accent) h s 85%);
+	--rdg-row-selected-background-color: var(--background-primary);
+	--rdg-row-selected-hover-background-color: var(--background-modifier-hover);
 	--rdg-selection-color: var(--interactive-accent);
 	--rdg-checkbox-focus-color: var(--interactive-accent);
 }
@@ -42,8 +131,8 @@ CSV Editor plugin styles
 	--rdg-header-background-color: var(--background-secondary);
 	--rdg-header-draggable-background-color: var(--background-modifier-hover);
 	--rdg-row-hover-background-color: var(--background-modifier-hover);
-	--rdg-row-selected-background-color: hsl(from var(--interactive-accent) h s 35%);
-	--rdg-row-selected-hover-background-color: hsl(from var(--interactive-accent) h s 30%);
+	--rdg-row-selected-background-color: var(--background-primary);
+	--rdg-row-selected-hover-background-color: var(--background-modifier-hover);
 	--rdg-selection-color: var(--interactive-accent);
 	--rdg-checkbox-focus-color: var(--interactive-accent);
 }
@@ -69,6 +158,12 @@ CSV Editor plugin styles
 /* Cell text inherits theme color */
 .csv-editor-container .rdg [role="gridcell"] {
 	color: var(--text-normal);
+}
+
+.csv-editor-container .rdg [role="gridcell"][aria-selected="true"] {
+	background: color-mix(in srgb, var(--interactive-accent) 16%, var(--background-primary));
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
 }
 
 /* Context menu */
@@ -108,6 +203,15 @@ CSV Editor plugin styles
 	border: none;
 	border-top: 1px solid var(--background-modifier-border);
 	margin: 4px 0;
+}
+
+/* Range selection highlight */
+.theme-light .csv-editor-container .rdg .cell-in-range {
+	background-color: hsl(from var(--interactive-accent) h s 80% / 0.3);
+}
+
+.theme-dark .csv-editor-container .rdg .cell-in-range {
+	background-color: hsl(from var(--interactive-accent) h s 40% / 0.3);
 }
 @layer rdg {
   @layer Defaults,
