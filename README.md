@@ -1,90 +1,115 @@
-# Obsidian Sample Plugin
+# CSV Editor for Obsidian
 
-This is a sample plugin for Obsidian (https://obsidian.md).
+A spreadsheet-like editor for `.csv` files inside Obsidian. Opens any CSV in the vault as a grid you can navigate with the keyboard, sort, range-select, copy/paste, and edit in place — with auto-save back to disk.
 
-This project uses TypeScript to provide type checking and documentation.
-The repo depends on the latest plugin API (obsidian.d.ts) in TypeScript Definition format, which contains TSDoc comments describing what it does.
+Built on [react-data-grid](https://github.com/adazzle/react-data-grid) for fast, virtualised rendering.
 
-This sample plugin demonstrates some of the basic functionality the plugin API can do.
-- Adds a ribbon icon, which shows a Notice when clicked.
-- Adds a command "Open modal (simple)" which opens a Modal.
-- Adds a plugin setting tab to the settings page.
-- Registers a global click event and output 'click' to the console.
-- Registers a global interval which logs 'setInterval' to the console.
+## Features
 
-## First time developing plugins?
+- **Native CSV view.** `.csv` files open in a grid by default — no need to invoke a command.
+- **Keyboard-first editing.** Tab / Shift+Tab to move between cells, Enter / Shift+Enter to move down/up, arrow keys to navigate, type to start editing.
+- **Range selection.** Shift+Click, Shift+Arrow keys, or click-and-drag to select a rectangular range; selected cells are highlighted.
+- **Clipboard.** Copy (`Cmd/Ctrl+C`), Cut (`Cmd/Ctrl+X`), and Paste (`Cmd/Ctrl+V`) work over single cells *and* ranges. Pasting tab-separated content (e.g. from Excel/Google Sheets) fills the grid starting at the active cell, growing rows as needed.
+- **Right-click context menu.**
+  - Insert row above / below
+  - Delete row
+  - Insert column left / right
+  - Delete column
+  - Clear cell
+  - Copy / Cut / Paste
+- **Column sorting.** Click any column header to sort ascending / descending. Sorting is non-destructive and round-trips back to the original on-disk order.
+- **Rename columns.** Use the **Rename column** toolbar action to update the header value (which becomes the first row of the saved CSV).
+- **Add rows / columns.** Toolbar buttons append rows or columns; context menu inserts at a specific position.
+- **Auto-save with debounce.** Edits are debounced and written back to the underlying `.csv` file. Configurable delay, or turn it off and use **Save** manually.
+- **Configurable delimiter.** Comma, semicolon, tab, or pipe — set in plugin settings.
+- **Themed.** Colors and borders follow your active Obsidian theme (light or dark) via CSS variables.
+- **Mobile compatible.** No desktop-only APIs; works on iOS and Android.
 
-Quick starting guide for new plugin devs:
+## Install
 
-- Check if [someone already developed a plugin for what you want](https://obsidian.md/plugins)! There might be an existing plugin similar enough that you can partner up with.
-- Make a copy of this repo as a template with the "Use this template" button (login to GitHub if you don't see it).
-- Clone your repo to a local development folder. For convenience, you can place this folder in your `.obsidian/plugins/your-plugin-name` folder.
-- Install NodeJS, then run `npm i` in the command line under your repo folder.
-- Run `npm run dev` to compile your plugin from `main.ts` to `main.js`.
-- Make changes to `main.ts` (or create new `.ts` files). Those changes should be automatically compiled into `main.js`.
-- Reload Obsidian to load the new version of your plugin.
-- Enable plugin in settings window.
-- For updates to the Obsidian API run `npm update` in the command line under your repo folder.
+### From source
 
-## Releasing new releases
-
-- Update your `manifest.json` with your new version number, such as `1.0.1`, and the minimum Obsidian version required for your latest release.
-- Update your `versions.json` file with `"new-plugin-version": "minimum-obsidian-version"` so older versions of Obsidian can download an older version of your plugin that's compatible.
-- Create new GitHub release using your new version number as the "Tag version". Use the exact version number, don't include a prefix `v`. See here for an example: https://github.com/obsidianmd/obsidian-sample-plugin/releases
-- Upload the files `manifest.json`, `main.js`, `styles.css` as binary attachments. Note: The manifest.json file must be in two places, first the root path of your repository and also in the release.
-- Publish the release.
-
-> You can simplify the version bump process by running `npm version patch`, `npm version minor` or `npm version major` after updating `minAppVersion` manually in `manifest.json`.
-> The command will bump version in `manifest.json` and `package.json`, and add the entry for the new version to `versions.json`
-
-## Adding your plugin to the community plugin list
-
-- Check the [plugin guidelines](https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines).
-- Publish an initial version.
-- Make sure you have a `README.md` file in the root of your repo.
-- Make a pull request at https://github.com/obsidianmd/obsidian-releases to add your plugin.
-
-## How to use
-
-- Clone this repo.
-- Make sure your NodeJS is at least v16 (`node --version`).
-- `npm i` or `yarn` to install dependencies.
-- `npm run dev` to start compilation in watch mode.
-
-## Manually installing the plugin
-
-- Copy over `main.js`, `styles.css`, `manifest.json` to your vault `VaultFolder/.obsidian/plugins/your-plugin-id/`.
-
-## Improve code quality with eslint
-- [ESLint](https://eslint.org/) is a tool that analyzes your code to quickly find problems. You can run ESLint against your plugin to find common bugs and ways to improve your code. 
-- This project already has eslint preconfigured, you can invoke a check by running`npm run lint`
-- Together with a custom eslint [plugin](https://github.com/obsidianmd/eslint-plugin) for Obsidan specific code guidelines.
-- A GitHub action is preconfigured to automatically lint every commit on all branches.
-
-## Funding URL
-
-You can include funding URLs where people who use your plugin can financially support it.
-
-The simple way is to set the `fundingUrl` field to your link in your `manifest.json` file:
-
-```json
-{
-    "fundingUrl": "https://buymeacoffee.com"
-}
+```bash
+git clone <this repo> csv-editor
+cd csv-editor
+bun install
+bun run build
 ```
 
-If you have multiple URLs, you can also do:
+Then copy `main.js`, `manifest.json`, and `styles.css` into your vault:
 
-```json
-{
-    "fundingUrl": {
-        "Buy Me a Coffee": "https://buymeacoffee.com",
-        "GitHub Sponsor": "https://github.com/sponsors",
-        "Patreon": "https://www.patreon.com/"
-    }
-}
+```
+<Vault>/.obsidian/plugins/csv-editor/
 ```
 
-## API Documentation
+Reload Obsidian and enable **CSV Editor** under **Settings → Community plugins**.
 
-See https://docs.obsidian.md
+### Development
+
+```bash
+bun run dev   # watch + rebuild on change
+```
+
+For convenience, point your dev folder directly at the plugin folder in a test vault:
+
+```bash
+ln -s "$(pwd)" "<TestVault>/.obsidian/plugins/csv-editor"
+```
+
+## Usage
+
+1. Open any `.csv` file in your vault — it will render as a grid.
+2. Click a cell to select it; double-click or start typing to edit.
+3. Use the toolbar to add rows / columns or rename the active column.
+4. Right-click for the full context menu.
+5. Edits auto-save back to the file (configurable).
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Move between cells | Arrow keys |
+| Edit cell | Enter, F2, or start typing |
+| Commit + move down | Enter |
+| Commit + move up | Shift+Enter |
+| Move to next/prev cell | Tab / Shift+Tab |
+| Extend selection | Shift+Arrow keys |
+| Copy selection | Cmd/Ctrl+C |
+| Cut selection | Cmd/Ctrl+X |
+| Paste at active cell | Cmd/Ctrl+V |
+
+Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous row at the start.
+
+## Settings
+
+| Setting | Default | Description |
+|---|---|---|
+| **Delimiter** | `,` | Field separator. Comma, semicolon, tab, or pipe. |
+| **Auto-save** | `on` | Automatically save edits back to the file. |
+| **Auto-save delay** | `300 ms` | Debounce delay for auto-save (100–2000 ms). |
+
+When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand.
+
+## File format
+
+CSVs are parsed and re-serialized round-trip. The first row is treated as the header / column names. Quoting follows RFC 4180: fields containing the delimiter, double-quote, or newlines are quoted; embedded quotes are doubled.
+
+The plugin preserves your column count: if some rows have fewer fields than the header, missing cells render as empty.
+
+## Architecture
+
+```
+src/
+  main.ts            # Plugin entry — registers the view and settings tab
+  csvView.tsx        # FileView that renders React into the leaf
+  CSVEditorApp.tsx   # Main grid component (react-data-grid wrapper)
+  csvParser.ts       # RFC 4180 parse / serialize
+  clipboardUtils.ts  # Range / TSV helpers for copy/paste
+  settings.ts        # Settings tab + defaults
+```
+
+Build is esbuild-based (`esbuild.config.mjs`), bundling everything into a single `main.js`. Tooling uses [Bun](https://bun.sh) for install / scripts.
+
+## License
+
+0BSD — see [LICENSE](./LICENSE).
