@@ -4,6 +4,8 @@ A spreadsheet-like editor for `.csv` files inside Obsidian. Opens any CSV in the
 
 Built on [react-data-grid](https://github.com/adazzle/react-data-grid) for fast, virtualised rendering.
 
+![CSV Editor opening a Goodreads library export as a spreadsheet inside Obsidian](./docs/screenshot.png)
+
 ## Features
 
 - **Native CSV view.** `.csv` files open in a grid by default — no need to invoke a command.
