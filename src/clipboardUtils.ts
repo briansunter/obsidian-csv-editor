@@ -83,3 +83,18 @@ export function parseTSV(text: string): string[][] {
 export function makeEmptyRow(colCount: number): Row {
 	return createRow([], colCount);
 }
+
+const NUMERIC_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+export function smartCompare(a: string, b: string): number {
+	if (a === b) return 0;
+	if (a === "") return 1;
+	if (b === "") return -1;
+
+	if (NUMERIC_RE.test(a) && NUMERIC_RE.test(b)) {
+		const diff = Number(a) - Number(b);
+		if (diff !== 0) return diff;
+	}
+
+	return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}

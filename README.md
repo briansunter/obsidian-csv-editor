@@ -15,12 +15,13 @@ Built on [react-data-grid](https://github.com/adazzle/react-data-grid) for fast,
 - **Right-click context menu.**
   - Insert row above / below
   - Delete row
-  - Insert column left / right
-  - Delete column
+  - Insert / rename / delete column
   - Clear cell
   - Copy / Cut / Paste
-- **Column sorting.** Click any column header to sort ascending / descending. Sorting is non-destructive and round-trips back to the original on-disk order.
-- **Rename columns.** Use the **Rename column** toolbar action to update the header value (which becomes the first row of the saved CSV).
+- **Smart column sorting.** Click any column header to sort. Numeric columns sort numerically; text uses locale-aware comparison. Sorting is non-destructive and round-trips back to the original on-disk order.
+- **Rename columns.** Hover any header for an inline edit button, use the **Rename column** toolbar action, or pick it from the right-click menu.
+- **Save status.** A status badge in the toolbar shows whether changes are pending, saving, saved, or failed.
+- **External edit detection.** If the underlying file changes on disk (e.g. via sync), the open view reloads automatically.
 - **Add rows / columns.** Toolbar buttons append rows or columns; context menu inserts at a specific position.
 - **Auto-save with debounce.** Edits are debounced and written back to the underlying `.csv` file. Configurable delay, or turn it off and use **Save** manually.
 - **Configurable delimiter.** Comma, semicolon, tab, or pipe — set in plugin settings.
@@ -76,9 +77,13 @@ ln -s "$(pwd)" "<TestVault>/.obsidian/plugins/csv-editor"
 | Commit + move up | Shift+Enter |
 | Move to next/prev cell | Tab / Shift+Tab |
 | Extend selection | Shift+Arrow keys |
+| Select all | Cmd/Ctrl+A |
+| Clear selection | Escape |
 | Copy selection | Cmd/Ctrl+C |
 | Cut selection | Cmd/Ctrl+X |
 | Paste at active cell | Cmd/Ctrl+V |
+| Clear selected range | Delete / Backspace |
+| Save now | Cmd/Ctrl+S |
 
 Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous row at the start.
 
