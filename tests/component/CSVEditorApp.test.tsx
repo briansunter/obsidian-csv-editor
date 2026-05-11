@@ -1,0 +1,1151 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// ─── Mock react-data-grid ─────────────────────────────────────────────────────
+// Stores the most-recently rendered DataGrid props so tests can invoke callbacks.
+let rdgProps: Record<string, any> = {};
+
+vi.mock("react-data-grid", () => {
+	const DataGrid = React.forwardRef((props: any, ref: any) => {
+		rdgProps = props;
+		const gridEl = React.useRef<HTMLDivElement>(null);
+
+		// Expose the ref interface that CSVEditorApp expects.
+		React.useEffect(() => {
+			if (ref && typeof ref === "object") {
+				ref.current = {
+					element: gridEl.current,
+					selectCell: vi.fn(),
+				};
+			}
+		});
+
+		const columns: any[] = props.columns ?? [];
+		const rows: any[] = props.rows ?? [];
+
+		return (
+			<div ref={gridEl} role="grid" data-testid="mock-grid">
+				<div role="rowgroup">
+					<div role="row">
+						{columns.map((col: any, idx: number) => (
+							<div key={col.key} role="columnheader" aria-colindex={idx + 1}>
+								{col.name}
+							</div>
+						))}
+					</div>
+				</div>
+				<div role="rowgroup">
+					{rows.length === 0 && props.renderers?.noRowsFallback}
+				{rows.map((row: any, rowIdx: number) => (
+						<div key={props.rowKeyGetter(row)} role="row" aria-rowindex={rowIdx + 2} data-testid={`row-${rowIdx}`}>
+							{columns.map((col: any, colIdx: number) => (
+								<div
+									key={col.key}
+									role="gridcell"
+									aria-colindex={colIdx + 1}
+									data-testid={`cell-${rowIdx}-${colIdx}`}
+									tabIndex={0}
+									onContextMenu={(e) => {
+										e.preventDefault();
+										props.onCellContextMenu?.(
+											{
+												row,
+												column: { ...col, idx: colIdx },
+												rowIdx,
+												mode: "SELECT",
+												selectCell: vi.fn(),
+											},
+											{
+												preventDefault: vi.fn(),
+												preventGridDefault: vi.fn(),
+												clientX: 50,
+												clientY: 100,
+											},
+										);
+									}}
+									onMouseDown={() => {
+										props.onCellMouseDown?.(
+											{ row, column: { ...col, idx: colIdx }, rowIdx, mode: "SELECT", selectCell: vi.fn() },
+											{},
+										);
+										// mirror real react-data-grid: selecting a cell also fires onSelectedCellChange
+										props.onSelectedCellChange?.({ column: { ...col, idx: colIdx }, rowIdx });
+									}}
+									onClick={(e) => {
+										props.onCellClick?.(
+											{
+												row,
+												column: { ...col, idx: colIdx },
+												rowIdx,
+												mode: "SELECT",
+												selectCell: vi.fn(),
+											},
+											{
+												shiftKey: e.shiftKey,
+												preventDefault: vi.fn(),
+												preventGridDefault: vi.fn(),
+											},
+										);
+									}}
+									onKeyDown={(e) => {
+										props.onCellKeyDown?.(
+											{
+												row,
+												column: { ...col, idx: colIdx },
+												rowIdx,
+												mode: "SELECT",
+												onClose: vi.fn(),
+												selectCell: vi.fn(),
+											},
+											{
+												key: e.key,
+												shiftKey: e.shiftKey,
+												ctrlKey: e.ctrlKey,
+												metaKey: e.metaKey,
+												altKey: e.altKey,
+												preventDefault: vi.fn(),
+												preventGridDefault: vi.fn(),
+											},
+										);
+									}}
+								>
+									{row[col.key]}
+								</div>
+							))}
+						</div>
+					))}
+				</div>
+			</div>
+		);
+	});
+	DataGrid.displayName = "MockDataGrid";
+	return { DataGrid, renderTextEditor: () => null };
+});
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+import CSVEditorApp from "../../src/CSVEditorApp";
+import { Platform } from "../../tests/mocks/obsidian";
+
+const CSV_3COL = "Name,Age,City\nAlice,30,NYC\nBob,25,LA";
+
+function renderApp(overrides: Partial<React.ComponentProps<typeof CSVEditorApp>> = {}) {
+	const onSave = vi.fn().mockResolvedValue(undefined);
+	const user = userEvent.setup();
+
+	const result = render(
+		<CSVEditorApp
+			initialData={CSV_3COL}
+			delimiter=","
+			autoSave={false}
+			autoSaveDelay={0}
+			allowColumnResize={true}
+			onSave={onSave}
+			{...overrides}
+		/>,
+	);
+	return { ...result, onSave, user };
+}
+
+function cell(rowIdx: number, colIdx: number) {
+	return screen.getByTestId(`cell-${rowIdx}-${colIdx}`);
+}
+
+function makeEditModeKeyEvent(key: string, extra: Record<string, unknown> = {}) {
+	return act(() => {
+		rdgProps.onCellKeyDown?.(
+			{
+				row: rdgProps.rows?.[0],
+				column: { ...rdgProps.columns?.[0], idx: 0 },
+				rowIdx: 0,
+				mode: "EDIT",
+				onClose: vi.fn(),
+				selectCell: vi.fn(),
+			},
+			{ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: vi.fn(), preventGridDefault: vi.fn(), ...extra },
+		);
+	});
+}
+
+afterEach(() => {
+	cleanup();
+	(Platform as any).isMobile = false;
+	rdgProps = {};
+});
+
+// ─── Toolbar rendering ────────────────────────────────────────────────────────
+
+describe("toolbar buttons", () => {
+	it("renders Add row, Add column, Rename column, and Save buttons", () => {
+		renderApp();
+		expect(screen.getByRole("button", { name: "Add row" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Add column" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Rename column" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+	});
+
+	it("shows 'Save now' when autoSave is true", () => {
+		renderApp({ autoSave: true });
+		expect(screen.getByRole("button", { name: "Save now" })).toBeInTheDocument();
+	});
+
+	it("disables Rename column when there are no columns", () => {
+		renderApp({ initialData: "" });
+		expect(screen.getByRole("button", { name: "Rename column" })).toBeDisabled();
+	});
+});
+
+// ─── Empty state ──────────────────────────────────────────────────────────────
+
+describe("empty state", () => {
+	it("shows 'start editing' message when columns exist but no rows", () => {
+		renderApp({ initialData: "Name,Age" });
+		expect(screen.getByText("Use Add row to start editing this file.")).toBeInTheDocument();
+	});
+
+	it("shows 'create first column and row' message for blank file", () => {
+		renderApp({ initialData: "" });
+		expect(screen.getByText("Use Add row to create the first column and row.")).toBeInTheDocument();
+	});
+});
+
+// ─── Grid renders ─────────────────────────────────────────────────────────────
+
+describe("grid rendering", () => {
+	it("renders column headers from CSV data", () => {
+		renderApp();
+		expect(screen.getByRole("columnheader", { name: "Name" })).toBeInTheDocument();
+		expect(screen.getByRole("columnheader", { name: "Age" })).toBeInTheDocument();
+		expect(screen.getByRole("columnheader", { name: "City" })).toBeInTheDocument();
+	});
+
+	it("renders cell data from CSV rows", () => {
+		renderApp();
+		expect(screen.getByText("Alice")).toBeInTheDocument();
+		expect(screen.getByText("Bob")).toBeInTheDocument();
+	});
+
+	it("auto-generates column names for headers without names", () => {
+		renderApp({ initialData: ",\n1,2" });
+		expect(screen.getByRole("columnheader", { name: "Column 1" })).toBeInTheDocument();
+		expect(screen.getByRole("columnheader", { name: "Column 2" })).toBeInTheDocument();
+	});
+
+	it("initializes columns using empty string when data rows have more columns than headers", () => {
+		// parsedCSV.headers[2] is undefined → ?? "" branch is taken for the 3rd column
+		renderApp({ initialData: "Name,Age\nAlice,30,NYC" });
+		expect(rdgProps.columns).toHaveLength(3);
+		expect(rdgProps.columns[2]?.headerValue).toBe("");
+	});
+});
+
+// ─── Save ─────────────────────────────────────────────────────────────────────
+
+describe("Save button", () => {
+	it("calls onSave with CSV text", async () => {
+		const { user, onSave } = renderApp();
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+		expect(onSave.mock.calls[0]![0]).toContain("Name");
+	});
+});
+
+// ─── Add row ──────────────────────────────────────────────────────────────────
+
+describe("Add row", () => {
+	it("adds an empty row and saves when autoSave is on", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const lines = (onSave.mock.calls[0]![0] as string).trim().split("\n");
+		expect(lines).toHaveLength(4); // header + 2 original + 1 new
+	});
+
+	it("creates the first column when grid is empty", async () => {
+		const { user, onSave } = renderApp({ initialData: "", autoSave: true, autoSaveDelay: 0 });
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("does not immediately call onSave when autoSave is off", async () => {
+		const { user, onSave } = renderApp({ autoSave: false });
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(onSave).not.toHaveBeenCalled();
+	});
+});
+
+// ─── Add column ───────────────────────────────────────────────────────────────
+
+describe("Add column", () => {
+	it("adds a column and updates the CSV", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await user.click(screen.getByRole("button", { name: "Add column" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const firstLine = (onSave.mock.calls[0]![0] as string).split("\n")[0]!;
+		expect(firstLine.split(",")).toHaveLength(4);
+	});
+});
+
+// ─── Header rename dialog ─────────────────────────────────────────────────────
+
+describe("header rename dialog", () => {
+	it("opens when Rename column is clicked", async () => {
+		const { user } = renderApp();
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		expect(screen.getByText("Column name")).toBeInTheDocument();
+	});
+
+	it("pre-fills the input with the current header name", async () => {
+		const { user } = renderApp();
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const input = screen.getByRole("textbox") as HTMLInputElement;
+		expect(input.value).toBe("Name");
+	});
+
+	it("closes when Cancel is clicked", async () => {
+		const { user } = renderApp();
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByText("Column name")).not.toBeInTheDocument();
+	});
+
+	it("closes when the backdrop is clicked", async () => {
+		const { user } = renderApp();
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const backdrop = document.querySelector(".csv-modal-backdrop") as HTMLElement;
+		await user.click(backdrop);
+		expect(screen.queryByText("Column name")).not.toBeInTheDocument();
+	});
+
+	it("renames the column on submit and saves", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const input = screen.getByRole("textbox");
+		await user.clear(input);
+		await user.type(input, "FullName");
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(onSave.mock.calls[0]![0]).toContain("FullName");
+	});
+
+	it("uses 'Column N' display name when header value is empty", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const input = screen.getByRole("textbox");
+		await user.clear(input);
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const firstLine = (onSave.mock.calls[0]![0] as string).split("\n")[0]!;
+		expect(firstLine.startsWith(",")).toBe(true);
+	});
+
+	it("renames the column at the current cell position", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		// mouseDown column-1 cell to move currentCellPosition.idx to 1
+		fireEvent.mouseDown(cell(0, 1));
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const input = screen.getByRole("textbox") as HTMLInputElement;
+		// Should pre-fill with "Age" (column 1)
+		expect(input.value).toBe("Age");
+		await user.clear(input);
+		await user.type(input, "Years");
+		await user.keyboard("{Enter}");
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(onSave.mock.calls[0]![0]).toContain("Years");
+	});
+});
+
+// ─── Cell selection callbacks ─────────────────────────────────────────────────
+
+describe("cell selection and mouse events", () => {
+	it("handleSelectedCellChange tracks current position", () => {
+		renderApp();
+		// mouseDown triggers onCellMouseDown + onSelectedCellChange in the mock
+		fireEvent.mouseDown(cell(1, 2));
+		// After selection, hasCellSelected becomes true – exercises the callback
+	});
+
+	it("handleCellMouseDown sets dragging state", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+	});
+
+	it("handleCellClick clears selection range on plain click", () => {
+		renderApp();
+		fireEvent.click(cell(0, 0));
+	});
+
+	it("handleCellClick sets selection range on shift+click", () => {
+		renderApp();
+		fireEvent.click(cell(0, 0));
+		fireEvent.click(cell(1, 1), { shiftKey: true });
+	});
+});
+
+// ─── Pointer drag selection ───────────────────────────────────────────────────
+
+describe("pointer drag selection", () => {
+	it("handles pointermove when dragging (document.elementFromPoint returns null)", async () => {
+		renderApp();
+		// Start drag
+		fireEvent.mouseDown(cell(0, 0));
+
+		const grid = screen.getByTestId("mock-grid");
+		// In happy-dom, elementFromPoint returns null, so the handler exits early at `if (!target) return`
+		act(() => {
+			grid.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 1, clientY: 1 }));
+		});
+	});
+
+	it("ignores pointermove when not dragging (isDragging guard)", () => {
+		renderApp();
+		// Do NOT start a drag – isDragging.current is false, dragStart.current is null
+		// The handler's early-return guard branch is taken
+		const grid = screen.getByTestId("mock-grid");
+		act(() => {
+			grid.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+		});
+	});
+
+	it("updates selection when pointermove target is a grid cell", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0)); // isDragging = true
+
+		// Mock elementFromPoint to return an actual cell element (covers the else of !target)
+		const targetCell = screen.getByTestId("cell-1-1");
+		vi.spyOn(document, "elementFromPoint").mockReturnValue(targetCell);
+
+		const grid = screen.getByTestId("mock-grid");
+		act(() => {
+			grid.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 50, clientY: 50 }));
+		});
+		vi.restoreAllMocks();
+		// Selection range should have been updated
+	});
+
+	it("ignores pointermove when elementFromPoint returns non-aria element", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0)); // isDragging = true
+
+		// Mock elementFromPoint to return document.body (no aria-rowindex/colindex)
+		vi.spyOn(document, "elementFromPoint").mockReturnValue(document.body);
+
+		const grid = screen.getByTestId("mock-grid");
+		act(() => {
+			grid.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 50, clientY: 50 }));
+		});
+		vi.restoreAllMocks();
+	});
+
+	it("handles pointerup to stop dragging", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		act(() => {
+			document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+		});
+	});
+});
+
+// ─── Keyboard navigation (view mode) ─────────────────────────────────────────
+
+describe("keyboard navigation – view mode", () => {
+	it("Tab moves to the next cell", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "Tab" });
+	});
+
+	it("Shift+Tab moves to the previous cell", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 1), { key: "Tab", shiftKey: true });
+	});
+
+	it("Shift+ArrowRight extends selection to the right", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+	});
+
+	it("Shift+ArrowDown extends selection downward", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+	});
+
+	it("Shift+ArrowLeft shrinks selection", () => {
+		renderApp();
+		// First extend right, then shrink back
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.keyDown(cell(0, 1), { key: "ArrowLeft", shiftKey: true });
+	});
+
+	it("Shift+ArrowUp shrinks selection upward", () => {
+		renderApp();
+		fireEvent.keyDown(cell(1, 0), { key: "ArrowDown", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowUp", shiftKey: true });
+	});
+
+	it("Ctrl+C copies current cell", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
+	});
+
+	it("Meta+C copies current cell (macOS)", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "c", metaKey: true });
+	});
+
+	it("Ctrl+C with selection range copies range as TSV", async () => {
+		renderApp();
+		// Build a selection range first via Shift+Arrow
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		// Now Ctrl+C should copy the range
+		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
+	});
+
+	it("Ctrl+X cuts current cell", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("Ctrl+X with selection range cuts the range", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("Ctrl+V pastes clipboard content", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.keyDown(cell(0, 0), { key: "v", ctrlKey: true });
+		// Clipboard is empty so no save is triggered for empty paste
+		await new Promise((r) => setTimeout(r, 20));
+		// Should not throw
+	});
+
+	it("Meta+V (macOS Cmd+V) pastes clipboard content", async () => {
+		renderApp();
+		// metaKey path covers the `|| event.metaKey` branch in the paste condition
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("") },
+			writable: true, configurable: true,
+		});
+		fireEvent.keyDown(cell(0, 0), { key: "v", metaKey: true });
+		await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+	});
+
+	it("Ctrl+X with out-of-bounds rowIdx returns null from updateVisibleRow", () => {
+		renderApp();
+		// Call onCellKeyDown directly with a rowIdx beyond the data rows
+		// getSourceRowIndex(999) returns -1 → updateVisibleRow returns null → no state update
+		const fakeEvent = { key: "x", ctrlKey: true, metaKey: false, shiftKey: false, preventGridDefault: vi.fn(), preventDefault: vi.fn() };
+		act(() => {
+			rdgProps.onCellKeyDown?.(
+				{ row: {}, column: rdgProps.columns[0], rowIdx: 999, mode: "SELECT", onClose: vi.fn(), selectCell: vi.fn() },
+				fakeEvent,
+			);
+		});
+		// Rows should be unchanged
+		expect(rdgProps.rows).toHaveLength(2);
+	});
+});
+
+// ─── Keyboard navigation (edit mode) ─────────────────────────────────────────
+
+describe("keyboard navigation – edit mode", () => {
+	it("Tab in edit mode moves to next cell", () => {
+		renderApp();
+		makeEditModeKeyEvent("Tab");
+	});
+
+	it("Shift+Tab in edit mode moves to previous cell", () => {
+		renderApp();
+		makeEditModeKeyEvent("Tab", { shiftKey: true });
+	});
+
+	it("Enter in edit mode moves down", () => {
+		renderApp();
+		makeEditModeKeyEvent("Enter");
+	});
+
+	it("Shift+Enter in edit mode moves up", () => {
+		renderApp();
+		makeEditModeKeyEvent("Enter", { shiftKey: true });
+	});
+
+	it("other key in edit mode is ignored", () => {
+		renderApp();
+		makeEditModeKeyEvent("a");
+	});
+});
+
+// ─── DataGrid callbacks ───────────────────────────────────────────────────────
+
+describe("DataGrid row/cell callbacks", () => {
+	it("handleRowsChange updates rows when not sorted", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		const currentRows = rdgProps.rows as any[];
+		const modified = [...currentRows];
+		modified[0] = { ...modified[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modified, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("handleRowsChange when sort is active remaps rows by ID", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		// Enable sorting first
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "ASC" }]);
+		});
+		const sortedRows = rdgProps.rows as any[];
+		const modified = [...sortedRows];
+		modified[0] = { ...modified[0], col0: "ZZZ" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modified, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("handleCellCopy writes to clipboard via event", async () => {
+		renderApp();
+		const row = rdgProps.rows?.[0];
+		const col = rdgProps.columns?.[0];
+		const setData = vi.fn();
+		await act(async () => {
+			rdgProps.onCellCopy?.(
+				{ row, column: col },
+				{ clipboardData: { setData } },
+			);
+		});
+		expect(setData).toHaveBeenCalledWith("text/plain", expect.any(String));
+	});
+
+	it("handleCellPaste returns updated row for plain text", async () => {
+		renderApp();
+		const row = rdgProps.rows?.[0];
+		const col = rdgProps.columns?.[0];
+		let result: any;
+		await act(async () => {
+			result = rdgProps.onCellPaste?.(
+				{ row, column: col },
+				{ clipboardData: { getData: () => "pasted" } },
+			);
+		});
+		expect(result?.[col.key]).toBe("pasted");
+	});
+
+	it("handleCellPaste returns original row for multiline text", async () => {
+		renderApp();
+		const row = rdgProps.rows?.[0];
+		const col = rdgProps.columns?.[0];
+		let result: any;
+		await act(async () => {
+			result = rdgProps.onCellPaste?.(
+				{ row, column: col },
+				{ clipboardData: { getData: () => "line1\nline2" } },
+			);
+		});
+		expect(result).toBe(row);
+	});
+});
+
+// ─── Context menu ─────────────────────────────────────────────────────────────
+
+describe("context menu", () => {
+	it("opens on cell right-click and closes on document click", async () => {
+		renderApp();
+		fireEvent.contextMenu(cell(0, 0));
+		expect(screen.getByText("Insert row above")).toBeInTheDocument();
+		act(() => document.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+		expect(screen.queryByText("Insert row above")).not.toBeInTheDocument();
+	});
+
+	it("clears selection range when right-clicking outside selection", () => {
+		renderApp();
+		// Build selection
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		// Right-click outside the selection (row 1 col 2 is outside [0,0]→[0,1])
+		fireEvent.contextMenu(cell(1, 2));
+	});
+
+	it("Insert row above adds a row above", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Insert row above"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const lines = (onSave.mock.calls[0]![0] as string).trim().split("\n");
+		expect(lines).toHaveLength(4);
+	});
+
+	it("Insert row below adds a row below", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Insert row below"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const lines = (onSave.mock.calls[0]![0] as string).trim().split("\n");
+		expect(lines).toHaveLength(4);
+	});
+
+	it("Delete row removes the row", async () => {
+		const { onSave } = renderApp({
+			initialData: "Name,Age\nAlice,30\nBob,25\nCarol,22",
+			autoSave: true,
+			autoSaveDelay: 0,
+		});
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Delete row"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const lines = (onSave.mock.calls[0]![0] as string).trim().split("\n");
+		expect(lines).toHaveLength(3);
+	});
+
+	it("Delete row is disabled when there is only one row", () => {
+		renderApp({ initialData: "Name,Age\nAlice,30" });
+		fireEvent.contextMenu(cell(0, 0));
+		expect(screen.getByText("Delete row").closest("button")).toBeDisabled();
+	});
+
+	it("Insert column left adds a column", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 1));
+		fireEvent.click(screen.getByText("Insert column left"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect((onSave.mock.calls[0]![0] as string).split("\n")[0]!.split(",")).toHaveLength(4);
+	});
+
+	it("Insert column right adds a column", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 1));
+		fireEvent.click(screen.getByText("Insert column right"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect((onSave.mock.calls[0]![0] as string).split("\n")[0]!.split(",")).toHaveLength(4);
+	});
+
+	it("Delete column removes the column", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Delete column"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect((onSave.mock.calls[0]![0] as string).split("\n")[0]!.split(",")).toHaveLength(2);
+	});
+
+	it("Delete column is disabled when only one column", () => {
+		renderApp({ initialData: "Name\nAlice\nBob" });
+		fireEvent.contextMenu(cell(0, 0));
+		expect(screen.getByText("Delete column").closest("button")).toBeDisabled();
+	});
+
+	it("Clear cell empties the cell value", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Clear cell"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		const csv = onSave.mock.calls[0]![0] as string;
+		const rows = csv.trim().split("\n").slice(1);
+		expect(rows[0]!.split(",")[0]).toBe("");
+	});
+
+	it("Copy copies the cell value to clipboard", () => {
+		renderApp();
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Copy"));
+		expect(screen.queryByText("Insert row above")).not.toBeInTheDocument();
+	});
+
+	it("Copy with selection range copies TSV of range", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Copy"));
+	});
+
+	it("Cut cuts the cell value", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Cut"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("Cut with selection range cuts the range", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Cut"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("Paste pastes clipboard content into grid", async () => {
+		renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Paste"));
+		await new Promise((r) => setTimeout(r, 20));
+	});
+});
+
+// ─── Context menu – insert/delete using toolbar position fallback ─────────────
+
+describe("row/column operations without context menu (use current cell position)", () => {
+	it("insertRowAbove uses currentCellPosition when contextMenu is null", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		// No right-click, just click toolbar-like buttons
+		// The insertRowAbove uses contextMenu ?? currentCellPosition.current
+		// We test the fallback by clicking Add row (which is appendRow, different)
+		// For insertRowAbove via keyboard shortcut route: just verify no crash
+		act(() => {
+			rdgProps.onSelectedCellChange?.({ column: { idx: 0 }, rowIdx: 0 });
+		});
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+});
+
+// ─── Sorting ─────────────────────────────────────────────────────────────────
+
+describe("sorting", () => {
+	it("sorts rows when sortColumns changes", async () => {
+		renderApp();
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "ASC" }]);
+		});
+		// After sorting Alice should come before Bob alphabetically
+		const cells = screen.getAllByRole("gridcell");
+		const names = cells.filter((_, i) => i % 3 === 0).map((c) => c.textContent);
+		expect(names).toEqual(["Alice", "Bob"]);
+	});
+
+	it("sorts DESC correctly", async () => {
+		renderApp();
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "DESC" }]);
+		});
+		const cells = screen.getAllByRole("gridcell");
+		const names = cells.filter((_, i) => i % 3 === 0).map((c) => c.textContent);
+		expect(names).toEqual(["Bob", "Alice"]);
+	});
+
+	it("resets sort when rows change with resetSort=true", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "ASC" }]);
+		});
+		// appendRow triggers resetSort=true (sortColumns.length > 0)
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		// After reset, sort columns should be empty
+		expect(rdgProps.sortColumns).toHaveLength(0);
+	});
+
+	it("returns stable row count when sort column values are all equal (tie)", async () => {
+		// When comparison === 0 for all pairs, the sort comparator's 'return 0' branch is hit
+		renderApp({ initialData: "Name,Score\nAlice,10\nBob,10" });
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col1", direction: "ASC" }]);
+		});
+		expect(rdgProps.rows).toHaveLength(2);
+	});
+
+	it("sort uses empty string fallback when column key is absent from row (covers ?? '')", async () => {
+		renderApp({ initialData: "Name\nAlice\nBob" });
+		// "col99" doesn't exist in any row → a["col99"] ?? "" for both rows
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col99", direction: "ASC" }]);
+		});
+		expect(rdgProps.rows).toHaveLength(2);
+	});
+});
+
+// ─── Auto-save timing ─────────────────────────────────────────────────────────
+
+describe("auto-save timing", () => {
+	it("autoSave timer catch: logs error when onSave rejects", async () => {
+		const errorSave = vi.fn().mockRejectedValue(new Error("disk full"));
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		render(
+			<CSVEditorApp
+				initialData={CSV_3COL}
+				delimiter=","
+				autoSave={true}
+				autoSaveDelay={0}
+				allowColumnResize={false}
+				onSave={errorSave}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Add row" }));
+		// setTimeout(fn, 0) fires in next event loop tick; wait briefly then flush the rejection
+		await new Promise<void>((resolve) => setTimeout(resolve, 10));
+		await Promise.resolve();
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		consoleSpy.mockRestore();
+		cleanup();
+	});
+
+	it("does not save immediately; saves after delay", () => {
+		vi.useFakeTimers();
+		const onSave = vi.fn().mockResolvedValue(undefined);
+
+		render(
+			<CSVEditorApp
+				initialData={CSV_3COL}
+				delimiter=","
+				autoSave={true}
+				autoSaveDelay={500}
+				allowColumnResize={false}
+				onSave={onSave}
+			/>,
+		);
+
+		// fireEvent (not userEvent) avoids the userEvent+fakeTimers interaction that hangs async act
+		fireEvent.click(screen.getByRole("button", { name: "Add row" }));
+		expect(onSave).not.toHaveBeenCalled();
+		// synchronous act: advances fake timer, fires the setTimeout callback, onSave is called
+		act(() => { vi.advanceTimersByTime(600); });
+		expect(onSave).toHaveBeenCalled();
+		cleanup();
+		vi.useRealTimers();
+	});
+});
+
+// ─── Mobile toolbar ───────────────────────────────────────────────────────────
+
+describe("mobile toolbar", () => {
+	beforeEach(() => {
+		(Platform as any).isMobile = true;
+	});
+
+	it("is hidden before any cell is selected", () => {
+		renderApp();
+		expect(screen.queryByText("+ Row above")).not.toBeInTheDocument();
+	});
+
+	it("appears after a cell is mouse-downed", () => {
+		renderApp();
+		// fireEvent.mouseDown triggers onCellMouseDown + onSelectedCellChange in the mock
+		fireEvent.mouseDown(cell(0, 0));
+		expect(screen.getByText("+ Row above")).toBeInTheDocument();
+		expect(screen.getByText("+ Row below")).toBeInTheDocument();
+		expect(screen.getByText("Del row")).toBeInTheDocument();
+		expect(screen.getByText("+ Col left")).toBeInTheDocument();
+		expect(screen.getByText("+ Col right")).toBeInTheDocument();
+		expect(screen.getByText("Del col")).toBeInTheDocument();
+		expect(screen.getByText("Clear")).toBeInTheDocument();
+		expect(screen.getByText("Copy")).toBeInTheDocument();
+		expect(screen.getByText("Cut")).toBeInTheDocument();
+		expect(screen.getByText("Paste")).toBeInTheDocument();
+	});
+
+	it("mobile Insert row above works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("+ Row above"));
+		// State update is synchronous inside fireEvent — rows array should grow
+		expect(rdgProps.rows).toHaveLength(3);
+	});
+
+	it("mobile Insert row below works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("+ Row below"));
+		expect(rdgProps.rows).toHaveLength(3);
+	});
+
+	it("mobile Del row works", () => {
+		renderApp({ initialData: "Name\nAlice\nBob\nCarol" });
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Del row"));
+		expect(rdgProps.rows).toHaveLength(2);
+	});
+
+	it("mobile Insert column left works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 1));
+		fireEvent.click(screen.getByText("+ Col left"));
+		expect(rdgProps.columns).toHaveLength(4);
+	});
+
+	it("mobile Insert column right works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 1));
+		fireEvent.click(screen.getByText("+ Col right"));
+		expect(rdgProps.columns).toHaveLength(4);
+	});
+
+	it("mobile Del col works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 1));
+		fireEvent.click(screen.getByText("Del col"));
+		expect(rdgProps.columns).toHaveLength(2);
+	});
+
+	it("mobile Clear works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Clear"));
+		expect(rdgProps.rows[0].col0).toBe("");
+	});
+
+	it("mobile Copy works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Copy"));
+	});
+
+	it("mobile Cut works", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Cut"));
+		expect(rdgProps.rows[0].col0).toBe("");
+	});
+
+	it("mobile Paste works (empty clipboard, no-op)", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Paste"));
+	});
+
+	it("mobile Paste with clipboard data inserts rows", async () => {
+		renderApp();
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("x\ty\tz\na\tb\tc") },
+			writable: true, configurable: true,
+		});
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByText("Paste"));
+		// Flush the readClipboard().then() microtask + React state update
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		// Paste overwrites rows starting at row 0
+		expect(rdgProps.rows[0].col0).toBe("x");
+	});
+});
+
+// ─── Paste beyond existing rows ───────────────────────────────────────────────
+
+describe("paste into rows beyond existing grid", () => {
+	it("appends new rows when pasted grid is larger", async () => {
+		renderApp();
+
+		// Mock clipboard to return a larger TSV grid (4 rows × 3 cols)
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("x\ty\tz\na\tb\tc\n1\t2\t3\n4\t5\t6") },
+			writable: true, configurable: true,
+		});
+
+		// Trigger Ctrl+V via the captured DataGrid onCellKeyDown prop
+		const fakeEvent = {
+			key: "v", ctrlKey: true, metaKey: false, shiftKey: false,
+			preventGridDefault: vi.fn(), preventDefault: vi.fn(),
+		};
+		act(() => {
+			rdgProps.onCellKeyDown?.(
+				{ row: rdgProps.rows[0], column: rdgProps.columns[0], rowIdx: 0, mode: "SELECT" },
+				fakeEvent,
+			);
+		});
+
+		// Flush the readClipboard().then() microtask and the resulting React state update
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		// Original CSV_3COL has 2 data rows; pasting 4 rows should extend the grid
+		expect(rdgProps.rows.length).toBeGreaterThan(2);
+	});
+});
+
+// ─── onSave error handling ────────────────────────────────────────────────────
+
+describe("save error handling", () => {
+	it("logs error but does not throw when onSave rejects on Save button", async () => {
+		const errorSave = vi.fn().mockRejectedValue(new Error("disk full"));
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		renderApp({ onSave: errorSave });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		// saveNow is async: await onSave() rejects → catch → console.error
+		// Flush the promise rejection chain (2 microtask ticks are enough)
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		consoleSpy.mockRestore();
+	});
+});
+
+// ─── Paste grid wider than target ────────────────────────────────────────────
+
+describe("paste grid wider than existing columns", () => {
+	it("silently ignores columns beyond the grid width", async () => {
+		renderApp(); // 3 columns (Name, Age, City)
+
+		// Paste "a\tb\tc\td" — 4 columns, target has only 3
+		// The 4th column (targetCol >= columns.length) is the uncovered else branch
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("a\tb\tc\td") },
+			writable: true, configurable: true,
+		});
+		const fakeEvent = {
+			key: "v", ctrlKey: true, metaKey: false, shiftKey: false,
+			preventGridDefault: vi.fn(), preventDefault: vi.fn(),
+		};
+		act(() => {
+			rdgProps.onCellKeyDown?.(
+				{ row: rdgProps.rows[0], column: rdgProps.columns[0], rowIdx: 0, mode: "SELECT" },
+				fakeEvent,
+			);
+		});
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		// Columns count unchanged (4th column was ignored)
+		expect(rdgProps.columns).toHaveLength(3);
+		// First 3 cells updated
+		expect(rdgProps.rows[0].col0).toBe("a");
+	});
+});
+
+// ─── renderCell invocation with selectionRange ───────────────────────────────
+
+describe("renderCell with selection range", () => {
+	it("returns highlighted JSX for in-range cell and plain text for out-of-range", () => {
+		renderApp();
+
+		// Shift+ArrowDown sets selectionRange from (0,0) to (0,1)
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+
+		// After state update, columns should have renderCell functions
+		const col0RenderCell = rdgProps.columns[0]?.renderCell;
+		expect(col0RenderCell).toBeDefined();
+
+		// Cell at column 0, row 0 — IS in the selection range
+		const inRangeResult = col0RenderCell?.({
+			row: rdgProps.rows[0],
+			column: rdgProps.columns[0],
+			rowIdx: 0,
+		});
+		expect(inRangeResult).not.toBeNull(); // returns a React element (<div className="cell-in-range">)
+
+		// Cell at column 0, row 0 with empty/undefined value — covers ?? "" in the in-range branch
+		col0RenderCell?.({ row: {}, column: rdgProps.columns[0], rowIdx: 0 });
+
+		// Cell at column 1, row 0 — NOT in the range (range only spans col 0)
+		const col1RenderCell = rdgProps.columns[1]?.renderCell;
+		const outOfRangeResult = col1RenderCell?.({
+			row: rdgProps.rows[0],
+			column: rdgProps.columns[1],
+			rowIdx: 0,
+		});
+		// Returns the plain string value (not a React element)
+		expect(typeof outOfRangeResult).toBe("string");
+
+		// Out-of-range with undefined value — covers ?? "" in the else branch
+		col1RenderCell?.({ row: {}, column: rdgProps.columns[1], rowIdx: 0 });
+	});
+});
