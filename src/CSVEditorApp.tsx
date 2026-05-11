@@ -1,3 +1,4 @@
+import { Platform } from "obsidian";
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type SubmitEventHandler } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -25,6 +26,8 @@ import {
 	makeEmptyRow,
 	normalizeRange,
 	parseTSV,
+	readClipboard,
+	writeClipboard,
 	type Position,
 	type Row,
 	type SelectionRange,
@@ -35,6 +38,7 @@ interface CSVEditorAppProps {
 	delimiter: string;
 	autoSave: boolean;
 	autoSaveDelay: number;
+	allowColumnResize: boolean;
 	onSave: (csvText: string) => Promise<void>;
 }
 
@@ -56,13 +60,13 @@ type CSVColumn = Column<Row> & {
 	headerValue: string;
 };
 
-function makeColumn(index: number, headerValue = ""): CSVColumn {
+function makeColumn(index: number, headerValue = "", resizable = true): CSVColumn {
 	return {
 		key: `col${index}`,
 		name: headerValue || `Column ${index + 1}`,
 		headerValue,
 		renderEditCell: renderTextEditor,
-		resizable: true,
+		resizable,
 		sortable: true,
 	};
 }
@@ -132,15 +136,20 @@ function rebuildRow(row: Row, colCount: number, resolveValue: (columnIndex: numb
 	return nextRow;
 }
 
-export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, onSave }: CSVEditorAppProps) {
+export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, onSave }: CSVEditorAppProps) {
 	const parsedCSV = useMemo(() => parseCSV(initialData, delimiter), [delimiter, initialData]);
 	const initialColumnCount = useMemo(
 		() => Math.max(parsedCSV.headers.length, getMaxRowLength(parsedCSV.rows)),
 		[parsedCSV],
 	);
 
+	const makeCol = useCallback(
+		(index: number, headerValue = "") => makeColumn(index, headerValue, allowColumnResize),
+		[allowColumnResize],
+	);
+
 	const [columns, setColumns] = useState<CSVColumn[]>(() =>
-		Array.from({ length: initialColumnCount }, (_, index) => makeColumn(index, parsedCSV.headers[index] ?? "")),
+		Array.from({ length: initialColumnCount }, (_, index) => makeColumn(index, parsedCSV.headers[index] ?? "", allowColumnResize)),
 	);
 	const [rows, setRows] = useState<Row[]>(() =>
 		parsedCSV.rows.map((row) => createRow(row, initialColumnCount)),
@@ -149,6 +158,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 	const [selectionRange, setSelectionRange] = useState<SelectionRange | null>(null);
 	const [headerEditor, setHeaderEditor] = useState<HeaderEditorState | null>(null);
+	const [hasCellSelected, setHasCellSelected] = useState(false);
 
 	const gridRef = useRef<DataGridHandle>(null);
 	const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -326,7 +336,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	);
 
 	const appendRow = useCallback(() => {
-		const nextColumns = columns.length > 0 ? columns : [makeColumn(0)];
+		const nextColumns = columns.length > 0 ? columns : [makeCol(0)];
 		const nextRows = [...rows, makeEmptyRow(nextColumns.length)];
 
 		setSelectionRange(null);
@@ -347,7 +357,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	const appendColumn = useCallback(() => {
 		const insertIdx = columns.length;
-		const nextColumns = [...columns, makeColumn(insertIdx)];
+		const nextColumns = [...columns, makeCol(insertIdx)];
 		const nextRows = rows.map((row) =>
 			rebuildRow(row, nextColumns.length, (columnIndex) => row[`col${columnIndex}`] ?? ""),
 		);
@@ -457,6 +467,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			idx: args.column.idx,
 			rowIdx: args.rowIdx,
 		};
+		setHasCellSelected(true);
 	}, []);
 
 	const handleCellMouseDown = useCallback((args: CellMouseArgs<Row>) => {
@@ -554,7 +565,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			if ((event.ctrlKey || event.metaKey) && event.key === "c") {
 				if (selectionRange) {
 					event.preventGridDefault();
-					void navigator.clipboard.writeText(extractRangeAsTSV(sortedRows, selectionRange)).catch(() => undefined);
+					void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
 				}
 				return;
 			}
@@ -563,13 +574,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				event.preventGridDefault();
 
 				if (selectionRange) {
-					void navigator.clipboard.writeText(extractRangeAsTSV(sortedRows, selectionRange)).catch(() => undefined);
+					void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
 					applyGridState(clearSelectedRange(selectionRange));
 					return;
 				}
 
 				const cellValue = sortedRows[args.rowIdx]?.[args.column.key] ?? "";
-				void navigator.clipboard.writeText(cellValue).catch(() => undefined);
+				void writeClipboard(cellValue);
 
 				const nextRows = updateVisibleRow(args.rowIdx, (row) => ({
 					...row,
@@ -585,20 +596,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				event.preventGridDefault();
 				event.preventDefault();
 
-				void navigator.clipboard
-					.readText()
-					.then((text) => {
-						const grid = parseTSV(text);
-						if (grid.length === 0) return;
+				void readClipboard().then((text) => {
+					const grid = parseTSV(text);
+					if (grid.length === 0) return;
 
-						const nextRows = pasteGridIntoRows(
-							currentCellPosition.current.rowIdx,
-							currentCellPosition.current.idx,
-							grid,
-						);
-						applyGridState(nextRows);
-					})
-					.catch(() => undefined);
+					const nextRows = pasteGridIntoRows(
+						currentCellPosition.current.rowIdx,
+						currentCellPosition.current.idx,
+						grid,
+					);
+					applyGridState(nextRows);
+				});
 			}
 			},
 			[applyGridState, clearSelectedRange, columns.length, pasteGridIntoRows, selectGridCell, selectionRange, sortedRows, updateVisibleRow],
@@ -618,9 +626,14 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	}, []);
 
 	const insertRowAbove = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const sourceIndex = getSourceRowIndex(contextMenu.rowIdx);
+		const sourceIndex = getSourceRowIndex(pos.rowIdx);
 		if (sourceIndex === -1) return;
 
 		const nextRows = [...rows];
@@ -629,19 +642,24 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setSelectionRange(null);
 		applyGridState(nextRows, columns, sortColumns.length > 0);
 		setContextMenu(null);
-		currentCellPosition.current = { idx: contextMenu.colIdx, rowIdx: sourceIndex };
+		currentCellPosition.current = { idx: pos.colIdx, rowIdx: sourceIndex };
 		requestAnimationFrame(() => {
 			gridRef.current?.selectCell(
-				{ idx: contextMenu.colIdx, rowIdx: sourceIndex },
+				{ idx: pos.colIdx, rowIdx: sourceIndex },
 				{ shouldFocusCell: true, enableEditor: true },
 			);
 		});
 	}, [applyGridState, columns, contextMenu, getSourceRowIndex, rows, sortColumns.length]);
 
 	const insertRowBelow = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const sourceIndex = getSourceRowIndex(contextMenu.rowIdx);
+		const sourceIndex = getSourceRowIndex(pos.rowIdx);
 		if (sourceIndex === -1) return;
 
 		const insertIndex = sourceIndex + 1;
@@ -651,19 +669,24 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setSelectionRange(null);
 		applyGridState(nextRows, columns, sortColumns.length > 0);
 		setContextMenu(null);
-		currentCellPosition.current = { idx: contextMenu.colIdx, rowIdx: insertIndex };
+		currentCellPosition.current = { idx: pos.colIdx, rowIdx: insertIndex };
 		requestAnimationFrame(() => {
 			gridRef.current?.selectCell(
-				{ idx: contextMenu.colIdx, rowIdx: insertIndex },
+				{ idx: pos.colIdx, rowIdx: insertIndex },
 				{ shouldFocusCell: true, enableEditor: true },
 			);
 		});
 	}, [applyGridState, columns, contextMenu, getSourceRowIndex, rows, sortColumns.length]);
 
 	const deleteRow = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const sourceIndex = getSourceRowIndex(contextMenu.rowIdx);
+		const sourceIndex = getSourceRowIndex(pos.rowIdx);
 		if (sourceIndex === -1) return;
 
 		const nextRows = rows.filter((_, index) => index !== sourceIndex);
@@ -673,13 +696,18 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	}, [applyGridState, contextMenu, getSourceRowIndex, rows]);
 
 	const insertColumnLeft = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const insertIdx = contextMenu.colIdx;
+		const insertIdx = pos.colIdx;
 		const nextColumns = Array.from({ length: columns.length + 1 }, (_, index) => {
-			if (index < insertIdx) return makeColumn(index, columns[index]?.headerValue ?? "");
-			if (index === insertIdx) return makeColumn(index);
-			return makeColumn(index, columns[index - 1]?.headerValue ?? "");
+			if (index < insertIdx) return makeCol(index, columns[index]?.headerValue ?? "");
+			if (index === insertIdx) return makeCol(index);
+			return makeCol(index, columns[index - 1]?.headerValue ?? "");
 		});
 		const nextRows = rows.map((row) =>
 			rebuildRow(row, nextColumns.length, (columnIndex) => {
@@ -692,16 +720,21 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setSelectionRange(null);
 		applyGridState(nextRows, nextColumns);
 		setContextMenu(null);
-	}, [applyGridState, columns, contextMenu, rows]);
+	}, [applyGridState, columns, contextMenu, makeCol, rows]);
 
 	const insertColumnRight = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const insertIdx = contextMenu.colIdx + 1;
+		const insertIdx = pos.colIdx + 1;
 		const nextColumns = Array.from({ length: columns.length + 1 }, (_, index) => {
-			if (index < insertIdx) return makeColumn(index, columns[index]?.headerValue ?? "");
-			if (index === insertIdx) return makeColumn(index);
-			return makeColumn(index, columns[index - 1]?.headerValue ?? "");
+			if (index < insertIdx) return makeCol(index, columns[index]?.headerValue ?? "");
+			if (index === insertIdx) return makeCol(index);
+			return makeCol(index, columns[index - 1]?.headerValue ?? "");
 		});
 		const nextRows = rows.map((row) =>
 			rebuildRow(row, nextColumns.length, (columnIndex) => {
@@ -714,15 +747,21 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setSelectionRange(null);
 		applyGridState(nextRows, nextColumns);
 		setContextMenu(null);
-	}, [applyGridState, columns, contextMenu, rows]);
+	}, [applyGridState, columns, contextMenu, makeCol, rows]);
 
 	const deleteColumn = useCallback(() => {
-		if (!contextMenu || columns.length <= 1) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
+		if (columns.length <= 1) return;
 
-		const deletedIdx = contextMenu.colIdx;
+		const deletedIdx = pos.colIdx;
 		const nextColumns = columns
 			.filter((_, index) => index !== deletedIdx)
-			.map((column, index) => makeColumn(index, column.headerValue));
+			.map((column, index) => makeCol(index, column.headerValue));
 		const nextRows = rows.map((row) =>
 			rebuildRow(row, nextColumns.length, (columnIndex) => {
 				const sourceColumnIdx = columnIndex < deletedIdx ? columnIndex : columnIndex + 1;
@@ -733,14 +772,19 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setSelectionRange(null);
 		applyGridState(nextRows, nextColumns);
 		setContextMenu(null);
-	}, [applyGridState, columns, contextMenu, rows]);
+	}, [applyGridState, columns, contextMenu, makeCol, rows]);
 
 	const clearCell = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		const nextRows = updateVisibleRow(contextMenu.rowIdx, (row) => ({
+		const nextRows = updateVisibleRow(pos.rowIdx, (row) => ({
 			...row,
-			[`col${contextMenu.colIdx}`]: "",
+			[`col${pos.colIdx}`]: "",
 		}));
 		if (!nextRows) return;
 
@@ -749,34 +793,44 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	}, [applyGridState, contextMenu, updateVisibleRow]);
 
 	const contextMenuCopy = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
 		if (selectionRange) {
-			void navigator.clipboard.writeText(extractRangeAsTSV(sortedRows, selectionRange)).catch(() => undefined);
+			void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
 		} else {
-			const value = sortedRows[contextMenu.rowIdx]?.[`col${contextMenu.colIdx}`] ?? "";
-			void navigator.clipboard.writeText(value).catch(() => undefined);
+			const value = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
+			void writeClipboard(value);
 		}
 
 		setContextMenu(null);
 	}, [contextMenu, selectionRange, sortedRows]);
 
 	const contextMenuCut = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
 		if (selectionRange) {
-			void navigator.clipboard.writeText(extractRangeAsTSV(sortedRows, selectionRange)).catch(() => undefined);
+			void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
 			applyGridState(clearSelectedRange(selectionRange));
 			setContextMenu(null);
 			return;
 		}
 
-		const value = sortedRows[contextMenu.rowIdx]?.[`col${contextMenu.colIdx}`] ?? "";
-		void navigator.clipboard.writeText(value).catch(() => undefined);
+		const value = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
+		void writeClipboard(value);
 
-		const nextRows = updateVisibleRow(contextMenu.rowIdx, (row) => ({
+		const nextRows = updateVisibleRow(pos.rowIdx, (row) => ({
 			...row,
-			[`col${contextMenu.colIdx}`]: "",
+			[`col${pos.colIdx}`]: "",
 		}));
 		if (nextRows) {
 			applyGridState(nextRows);
@@ -785,18 +839,20 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	}, [applyGridState, clearSelectedRange, contextMenu, selectionRange, sortedRows, updateVisibleRow]);
 
 	const contextMenuPaste = useCallback(() => {
-		if (!contextMenu) return;
+		const pos = contextMenu ?? {
+			rowIdx: currentCellPosition.current.rowIdx,
+			colIdx: currentCellPosition.current.idx,
+			x: 0,
+			y: 0,
+		};
 
-		void navigator.clipboard
-			.readText()
-			.then((text) => {
-				const grid = parseTSV(text);
-				if (grid.length === 0) return;
+		void readClipboard().then((text) => {
+			const grid = parseTSV(text);
+			if (grid.length === 0) return;
 
-				const nextRows = pasteGridIntoRows(contextMenu.rowIdx, contextMenu.colIdx, grid);
-				applyGridState(nextRows);
-			})
-			.catch(() => undefined);
+			const nextRows = pasteGridIntoRows(pos.rowIdx, pos.colIdx, grid);
+			applyGridState(nextRows);
+		});
 		setContextMenu(null);
 	}, [applyGridState, contextMenu, pasteGridIntoRows]);
 
@@ -860,6 +916,20 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 						{autoSave ? "Save now" : "Save"}
 					</button>
 				</div>
+			{Platform.isMobile && hasCellSelected && (
+				<div className="csv-mobile-toolbar">
+					<button type="button" onClick={insertRowAbove}>+ Row above</button>
+					<button type="button" onClick={insertRowBelow}>+ Row below</button>
+					<button type="button" onClick={deleteRow} disabled={rows.length <= 1}>Del row</button>
+					<button type="button" onClick={insertColumnLeft}>+ Col left</button>
+					<button type="button" onClick={insertColumnRight}>+ Col right</button>
+					<button type="button" onClick={deleteColumn} disabled={columns.length <= 1}>Del col</button>
+					<button type="button" onClick={clearCell}>Clear</button>
+					<button type="button" onClick={contextMenuCopy}>Copy</button>
+					<button type="button" onClick={contextMenuCut}>Cut</button>
+					<button type="button" onClick={contextMenuPaste}>Paste</button>
+				</div>
+			)}
 			<div className="csv-editor-grid">
 				<DataGrid
 					ref={gridRef}

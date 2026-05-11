@@ -83,3 +83,24 @@ export function parseTSV(text: string): string[][] {
 export function makeEmptyRow(colCount: number): Row {
 	return createRow([], colCount);
 }
+
+let inMemoryClipboard = "";
+
+export async function writeClipboard(text: string): Promise<void> {
+	inMemoryClipboard = text;
+	try {
+		await navigator.clipboard.writeText(text);
+	} catch {
+		// in-memory buffer is the fallback
+	}
+}
+
+export async function readClipboard(): Promise<string> {
+	try {
+		const text = await navigator.clipboard.readText();
+		inMemoryClipboard = text;
+		return text;
+	} catch {
+		return inMemoryClipboard;
+	}
+}

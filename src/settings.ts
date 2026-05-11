@@ -5,12 +5,14 @@ export interface CSVEditorSettings {
 	delimiter: string;
 	autoSave: boolean;
 	autoSaveDelay: number;
+	allowColumnResize: boolean;
 }
 
 export const DEFAULT_SETTINGS: CSVEditorSettings = {
 	delimiter: ",",
 	autoSave: true,
 	autoSaveDelay: 300,
+	allowColumnResize: true,
 };
 
 export class CSVEditorSettingTab extends PluginSettingTab {
@@ -54,6 +56,16 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 						this.plugin.settings.autoSaveDelay = value;
 						await this.plugin.saveSettings();
 					}),
+			);
+
+		new Setting(containerEl)
+			.setName("Column resizing")
+			.setDesc("Allow column widths to be resized by dragging. Mobile users may want to disable this.")
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.allowColumnResize).onChange(async (value) => {
+					this.plugin.settings.allowColumnResize = value;
+					await this.plugin.saveSettings();
+				}),
 			);
 	}
 }

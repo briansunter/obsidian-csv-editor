@@ -39,7 +39,8 @@ CSV Editor plugin styles
 	cursor: pointer;
 }
 
-.csv-editor-toolbar button:hover:not(:disabled) {
+.csv-editor-toolbar button:hover:not(:disabled),
+.csv-editor-toolbar button:active:not(:disabled) {
 	background: var(--interactive-hover);
 }
 
@@ -190,7 +191,8 @@ CSV Editor plugin styles
 	cursor: pointer;
 }
 
-.csv-context-menu button:hover:not(:disabled) {
+.csv-context-menu button:hover:not(:disabled),
+.csv-context-menu button:active:not(:disabled) {
 	background: var(--background-modifier-hover);
 }
 
@@ -637,6 +639,58 @@ CSV Editor plugin styles
       opacity: 1;
     }
   }
+}
+
+/* Mobile toolbar */
+
+.csv-mobile-toolbar {
+	display: flex;
+	gap: 6px;
+	padding: 6px 10px;
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	scrollbar-width: none;
+}
+
+.csv-mobile-toolbar::-webkit-scrollbar {
+	display: none;
+}
+
+.csv-mobile-toolbar button {
+	flex-shrink: 0;
+	min-height: 36px;
+	padding: 6px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+	font-size: 13px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.csv-mobile-toolbar button:active:not(:disabled) {
+	background: var(--interactive-hover);
+}
+
+.csv-mobile-toolbar button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* Wider column resize handle on touch devices */
+.csv-editor-mobile [role="columnheader"] > div:last-child {
+	inline-size: 20px;
+	min-inline-size: 20px;
+}
+
+/* Suppress synthesized hover highlight on touch-primary devices */
+@media (hover: none) {
+	.csv-editor-container .rdg {
+		--rdg-row-hover-background-color: var(--rdg-background-color);
+	}
 }
 
 /*# sourceMappingURL=styles.css.map*/

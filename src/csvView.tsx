@@ -1,4 +1,4 @@
-import { FileView, TFile, WorkspaceLeaf } from "obsidian";
+import { FileView, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import CSVEditorApp from "./CSVEditorApp";
 import type CSVEditorPlugin from "./main";
@@ -38,6 +38,9 @@ export class CSVEditorView extends FileView {
 
 		container.empty();
 		container.addClasses(["csv-editor-view"]);
+		if (Platform.isMobile) {
+			container.addClass("csv-editor-mobile");
+		}
 
 		this.root = createRoot(container);
 		this.root.render(
@@ -46,6 +49,7 @@ export class CSVEditorView extends FileView {
 				delimiter={settings.delimiter}
 				autoSave={settings.autoSave}
 				autoSaveDelay={settings.autoSaveDelay}
+				allowColumnResize={settings.allowColumnResize}
 				onSave={async (csvText) => this.saveToDisk(file, csvText)}
 			/>,
 		);
