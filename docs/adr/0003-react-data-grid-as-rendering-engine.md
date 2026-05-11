@@ -1,0 +1,3 @@
+# `react-data-grid` (beta) as the rendering engine
+
+The grid view is built on `react-data-grid@^7.0.0-beta.59`. It provides virtualisation, range selection, and keyboard navigation out of the box — the parts that are tedious and error-prone to build by hand. The cost is a beta dependency with API churn risk and the eventual pain of upgrading to a stable major. Alternatives considered: ag-grid (heavier, AGPL/commercial), TanStack Table (headless — would still need a virtualised renderer), Handsontable (non-free for commercial use). The bet is that upgrade pain on `react-data-grid` is cheaper than building virtualised selection from scratch.
