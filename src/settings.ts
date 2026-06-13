@@ -6,13 +6,15 @@ export interface CSVEditorSettings {
 	autoSave: boolean;
 	autoSaveDelay: number;
 	allowColumnResize: boolean;
+	firstRowIsHeader: boolean;
 }
 
 export const DEFAULT_SETTINGS: CSVEditorSettings = {
-	delimiter: ",",
+	delimiter: "auto",
 	autoSave: true,
 	autoSaveDelay: 300,
 	allowColumnResize: true,
+	firstRowIsHeader: true,
 };
 
 export class CSVEditorSettingTab extends PluginSettingTab {
@@ -29,13 +31,29 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl).setName("Delimiter").setDesc("Character used to separate CSV fields").addDropdown((dropdown) =>
 			dropdown
-				.addOptions({ ",": "Comma (,)", ";": "Semicolon (;)", "\t": "Tab", "|": "Pipe (|)" })
+				.addOptions({
+					auto: "Auto-detect",
+					",": "Comma (,)",
+					";": "Semicolon (;)",
+					"\t": "Tab",
+					"|": "Pipe (|)",
+				})
 				.setValue(this.plugin.settings.delimiter)
 				.onChange(async (value) => {
 					this.plugin.settings.delimiter = value;
 					await this.plugin.saveSettings();
 				}),
 		);
+
+		new Setting(containerEl)
+			.setName("First row is header")
+			.setDesc("Treat the first row of the file as column names")
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.firstRowIsHeader).onChange(async (value) => {
+					this.plugin.settings.firstRowIsHeader = value;
+					await this.plugin.saveSettings();
+				}),
+			);
 
 		new Setting(containerEl).setName("Auto-save").setDesc("Automatically save changes to CSV files").addToggle((toggle) =>
 			toggle.setValue(this.plugin.settings.autoSave).onChange(async (value) => {

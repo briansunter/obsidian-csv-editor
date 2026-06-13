@@ -193,6 +193,87 @@ describe("parseTSV", () => {
 	it("handles empty cells", () => {
 		expect(parseTSV("a\t\tc")).toEqual([["a", "", "c"]]);
 	});
+
+	it("parses a quoted cell containing a tab", () => {
+		expect(parseTSV('"hello\tworld"\tfoo')).toEqual([["hello\tworld", "foo"]]);
+	});
+
+	it("parses a quoted cell containing a newline", () => {
+		expect(parseTSV('"line1\nline2"\tfoo')).toEqual([["line1\nline2", "foo"]]);
+	});
+
+	it("parses a quoted cell containing escaped double quotes", () => {
+		expect(parseTSV('"say ""hi"""\tfoo')).toEqual([['say "hi"', "foo"]]);
+	});
+
+	it("parses quoted cell at end of row with trailing newline", () => {
+		expect(parseTSV('"a"\t"b"\n"c"\t"d"')).toEqual([["a", "b"], ["c", "d"]]);
+	});
+});
+
+describe("extractRangeAsTSV – quoting", () => {
+	it("does not quote a plain cell value", () => {
+		const rows = [createRow(["hello", "world"])];
+		const range: SelectionRange = { start: { idx: 0, rowIdx: 0 }, end: { idx: 1, rowIdx: 0 } };
+		expect(extractRangeAsTSV(rows, range)).toBe("hello\tworld");
+	});
+
+	it("quotes a cell containing a tab character", () => {
+		const rows = [createRow(["hello\tworld"])];
+		const range: SelectionRange = { start: { idx: 0, rowIdx: 0 }, end: { idx: 0, rowIdx: 0 } };
+		expect(extractRangeAsTSV(rows, range)).toBe('"hello\tworld"');
+	});
+
+	it("quotes a cell containing a newline", () => {
+		const rows = [createRow(["line1\nline2"])];
+		const range: SelectionRange = { start: { idx: 0, rowIdx: 0 }, end: { idx: 0, rowIdx: 0 } };
+		expect(extractRangeAsTSV(rows, range)).toBe('"line1\nline2"');
+	});
+
+	it("quotes a cell containing a double-quote and escapes it", () => {
+		const rows = [createRow(['say "hi"'])];
+		const range: SelectionRange = { start: { idx: 0, rowIdx: 0 }, end: { idx: 0, rowIdx: 0 } };
+		expect(extractRangeAsTSV(rows, range)).toBe('"say ""hi"""');
+	});
+
+	it("quotes a cell containing a carriage return", () => {
+		const rows = [createRow(["a\rb"])];
+		const range: SelectionRange = { start: { idx: 0, rowIdx: 0 }, end: { idx: 0, rowIdx: 0 } };
+		expect(extractRangeAsTSV(rows, range)).toBe('"a\rb"');
+	});
+});
+
+describe("extractRangeAsTSV → parseTSV round-trip", () => {
+	function roundTrip(cells: string[][]): string[][] {
+		const rows = cells.map((row) => createRow(row));
+		const range: SelectionRange = {
+			start: { idx: 0, rowIdx: 0 },
+			end: { idx: cells[0]!.length - 1, rowIdx: cells.length - 1 },
+		};
+		const tsv = extractRangeAsTSV(rows, range);
+		return parseTSV(tsv);
+	}
+
+	it("round-trips plain values unchanged", () => {
+		expect(roundTrip([["a", "b"], ["c", "d"]])).toEqual([["a", "b"], ["c", "d"]]);
+	});
+
+	it("round-trips a cell containing a tab", () => {
+		expect(roundTrip([["hello\tworld", "foo"]])).toEqual([["hello\tworld", "foo"]]);
+	});
+
+	it("round-trips a cell containing a newline", () => {
+		expect(roundTrip([["line1\nline2"]])).toEqual([["line1\nline2"]]);
+	});
+
+	it("round-trips a cell containing double quotes", () => {
+		expect(roundTrip([['say "hi"']])).toEqual([['say "hi"']]);
+	});
+
+	it("round-trips a cell containing tab, newline, and quotes together", () => {
+		const complex = 'a\t"b"\nc';
+		expect(roundTrip([[complex]])).toEqual([[complex]]);
+	});
 });
 
 describe("makeEmptyRow", () => {

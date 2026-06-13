@@ -25,3 +25,8 @@ data.json
 .agents
 .claude
 skills-lock.json
+
+# Generated test/coverage artifacts
+coverage/
+.vitest-attachments/
+tests/browser/__screenshots__/

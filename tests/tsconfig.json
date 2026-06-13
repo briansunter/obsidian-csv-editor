@@ -1,0 +1,25 @@
+{
+	"compilerOptions": {
+		"baseUrl": "..",
+		"module": "ESNext",
+		"target": "ES2018",
+		"lib": ["DOM", "ES2018"],
+		"allowJs": true,
+		"noImplicitAny": true,
+		"noImplicitThis": true,
+		"strictNullChecks": true,
+		"strictBindCallApply": true,
+		"allowSyntheticDefaultImports": true,
+		"useUnknownInCatchVariables": true,
+		"moduleResolution": "node",
+		"isolatedModules": true,
+		"jsx": "react-jsx",
+		"types": ["vitest/globals", "node"]
+	},
+	"include": [
+		"**/*.ts",
+		"**/*.tsx",
+		"../vitest.config.ts",
+		"../vitest.browser.config.ts"
+	]
+}

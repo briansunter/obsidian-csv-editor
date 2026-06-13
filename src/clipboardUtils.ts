@@ -55,13 +55,21 @@ export function isInRange(pos: Position, range: SelectionRange): boolean {
 	);
 }
 
+/** Quote a TSV cell value if it contains special characters (Excel-style). */
+function quoteTSVCell(value: string): string {
+	if (value.includes("\t") || value.includes("\n") || value.includes("\r") || value.includes('"')) {
+		return `"${value.replace(/"/g, '""')}"`;
+	}
+	return value;
+}
+
 export function extractRangeAsTSV(rows: Row[], range: SelectionRange): string {
 	const lines: string[] = [];
 
 	for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
 		const cells: string[] = [];
 		for (let c = range.start.idx; c <= range.end.idx; c++) {
-			cells.push(rows[r]?.[`col${c}`] ?? "");
+			cells.push(quoteTSVCell(rows[r]?.[`col${c}`] ?? ""));
 		}
 		lines.push(cells.join("\t"));
 	}
@@ -72,12 +80,84 @@ export function extractRangeAsTSV(rows: Row[], range: SelectionRange): string {
 export function parseTSV(text: string): string[][] {
 	if (!text) return [];
 
-	const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-	if (lines.length > 0 && lines[lines.length - 1] === "") {
-		lines.pop();
+	const rows: string[][] = [];
+	let i = 0;
+	const n = text.length;
+
+	while (i <= n) {
+		const row: string[] = [];
+
+		while (i <= n) {
+			if (i === n) {
+				// End of input: finalize the last cell (empty) and stop
+				// Only push the trailing empty cell if the row is non-empty (avoids trailing row)
+				if (row.length > 0) row.push("");
+				break;
+			}
+
+			const ch = text[i];
+
+			if (ch === '"') {
+				// Quoted cell
+				let cell = "";
+				i++; // skip opening quote
+				while (i < n) {
+					if (text[i] === '"') {
+						if (i + 1 < n && text[i + 1] === '"') {
+							// Escaped quote
+							cell += '"';
+							i += 2;
+						} else {
+							i++; // skip closing quote
+							break;
+						}
+					} else {
+						cell += text[i];
+						i++;
+					}
+				}
+				row.push(cell);
+				// After closing quote, expect tab, newline, or end
+				if (i < n && text[i] === "\t") {
+					i++;
+					continue;
+				}
+				// Fall through to newline / end handling
+			} else {
+				// Unquoted cell: read until tab or newline
+				let cell = "";
+				while (i < n && text[i] !== "\t" && text[i] !== "\n" && text[i] !== "\r") {
+					cell += text[i];
+					i++;
+				}
+				row.push(cell);
+				if (i < n && text[i] === "\t") {
+					i++;
+					continue;
+				}
+			}
+
+			// At a newline or end of input
+			if (i < n) {
+				if (text[i] === "\r" && i + 1 < n && text[i + 1] === "\n") {
+					i += 2; // CRLF
+				} else if (text[i] === "\r" || text[i] === "\n") {
+					i += 1;
+				}
+			} else {
+				i++; // advance past end to exit outer while
+			}
+			break; // end of this row
+		}
+
+		if (row.length > 0) {
+			rows.push(row);
+		} else {
+			break;
+		}
 	}
 
-	return lines.map((line) => line.split("\t"));
+	return rows;
 }
 
 export function makeEmptyRow(colCount: number): Row {

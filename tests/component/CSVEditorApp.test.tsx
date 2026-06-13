@@ -142,6 +142,7 @@ function renderApp(overrides: Partial<React.ComponentProps<typeof CSVEditorApp>>
 			autoSave={false}
 			autoSaveDelay={0}
 			allowColumnResize={true}
+			firstRowIsHeader={true}
 			onSave={onSave}
 			{...overrides}
 		/>,
@@ -493,6 +494,28 @@ describe("keyboard navigation – view mode", () => {
 	it("Meta+C copies current cell (macOS)", () => {
 		renderApp();
 		fireEvent.keyDown(cell(0, 0), { key: "c", metaKey: true });
+	});
+
+	it("Ctrl+C works with Caps Lock on (uppercase key)", () => {
+		renderApp();
+		// event.key === "C" (Caps Lock) should still copy
+		fireEvent.keyDown(cell(0, 0), { key: "C", ctrlKey: true });
+	});
+
+	it("Ctrl+X works with Caps Lock on (uppercase key)", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.keyDown(cell(0, 0), { key: "X", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+	});
+
+	it("Ctrl+V works with Caps Lock on (uppercase key)", async () => {
+		renderApp();
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("") },
+			writable: true, configurable: true,
+		});
+		fireEvent.keyDown(cell(0, 0), { key: "V", ctrlKey: true });
+		await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 	});
 
 	it("Ctrl+C with selection range copies range as TSV", async () => {
@@ -855,6 +878,24 @@ describe("sorting", () => {
 		});
 		expect(rdgProps.rows).toHaveLength(2);
 	});
+
+	it("sorts numbers numerically so '10' comes after '2' (not before)", async () => {
+		renderApp({ initialData: "n\n1\n2\n10\n20\n3" });
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "ASC" }]);
+		});
+		const values = (rdgProps.rows as any[]).map((r) => r.col0);
+		expect(values).toEqual(["1", "2", "3", "10", "20"]);
+	});
+
+	it("sorts numbers DESC numerically", async () => {
+		renderApp({ initialData: "n\n1\n2\n10\n20\n3" });
+		await act(async () => {
+			rdgProps.onSortColumnsChange?.([{ columnKey: "col0", direction: "DESC" }]);
+		});
+		const values = (rdgProps.rows as any[]).map((r) => r.col0);
+		expect(values).toEqual(["20", "10", "3", "2", "1"]);
+	});
 });
 
 // ─── Auto-save timing ─────────────────────────────────────────────────────────
@@ -1080,11 +1121,32 @@ describe("save error handling", () => {
 // ─── Paste grid wider than target ────────────────────────────────────────────
 
 describe("paste grid wider than existing columns", () => {
-	it("silently ignores columns beyond the grid width", async () => {
+	it("auto-expands columns via context-menu paste when pasted grid is wider", async () => {
+		renderApp(); // 3 columns
+
+		Object.defineProperty(navigator, "clipboard", {
+			value: { readText: vi.fn().mockResolvedValue("a\tb\tc\td\te") }, // 5 cols
+			writable: true, configurable: true,
+		});
+
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Paste"));
+
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		// Column count should expand from 3 to 5
+		expect(rdgProps.columns).toHaveLength(5);
+		expect(rdgProps.rows[0].col3).toBe("d");
+		expect(rdgProps.rows[0].col4).toBe("e");
+	});
+
+	it("auto-expands columns when pasted grid is wider than current column count", async () => {
 		renderApp(); // 3 columns (Name, Age, City)
 
-		// Paste "a\tb\tc\td" — 4 columns, target has only 3
-		// The 4th column (targetCol >= columns.length) is the uncovered else branch
+		// Paste "a\tb\tc\td" — 4 columns, target has only 3; grid should expand to 4
 		Object.defineProperty(navigator, "clipboard", {
 			value: { readText: vi.fn().mockResolvedValue("a\tb\tc\td") },
 			writable: true, configurable: true,
@@ -1104,10 +1166,13 @@ describe("paste grid wider than existing columns", () => {
 			await Promise.resolve();
 		});
 
-		// Columns count unchanged (4th column was ignored)
-		expect(rdgProps.columns).toHaveLength(3);
-		// First 3 cells updated
+		// Column count expanded from 3 to 4
+		expect(rdgProps.columns).toHaveLength(4);
+		// All pasted cells present
 		expect(rdgProps.rows[0].col0).toBe("a");
+		expect(rdgProps.rows[0].col1).toBe("b");
+		expect(rdgProps.rows[0].col2).toBe("c");
+		expect(rdgProps.rows[0].col3).toBe("d");
 	});
 });
 
@@ -1147,5 +1212,325 @@ describe("renderCell with selection range", () => {
 
 		// Out-of-range with undefined value — covers ?? "" in the else branch
 		col1RenderCell?.({ row: {}, column: rdgProps.columns[1], rowIdx: 0 });
+	});
+});
+
+// ─── Undo / Redo ─────────────────────────────────────────────────────────────
+
+describe("undo / redo", () => {
+	// Helper: invoke onCellKeyDown in SELECT mode with given key combo.
+	function gridKeyDown(key: string, extra: Record<string, unknown> = {}) {
+		return act(() => {
+			rdgProps.onCellKeyDown?.(
+				{
+					row: rdgProps.rows?.[0],
+					column: { ...rdgProps.columns?.[0], idx: 0 },
+					rowIdx: 0,
+					mode: "SELECT",
+					onClose: vi.fn(),
+					selectCell: vi.fn(),
+				},
+				{
+					key,
+					shiftKey: false,
+					ctrlKey: false,
+					metaKey: false,
+					altKey: false,
+					preventDefault: vi.fn(),
+					preventGridDefault: vi.fn(),
+					...extra,
+				},
+			);
+		});
+	}
+
+	it("Ctrl+Z undoes a cell edit and triggers a save", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		// Edit row 0: simulate handleRowsChange with a modified row
+		const originalRows = rdgProps.rows as any[];
+		const modifiedRows = [...originalRows];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Modified");
+
+		onSave.mockClear();
+
+		// Ctrl+Z: undo restores original value
+		await gridKeyDown("z", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Alice");
+	});
+
+	it("Ctrl+Shift+Z redoes after an undo", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		// Edit then undo
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await gridKeyDown("z", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Alice");
+
+		onSave.mockClear();
+
+		// Ctrl+Shift+Z: redo restores the edit
+		await gridKeyDown("z", { ctrlKey: true, shiftKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Modified");
+	});
+
+	it("Ctrl+Y redoes after an undo", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await gridKeyDown("z", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		onSave.mockClear();
+
+		// Ctrl+Y should also redo
+		await gridKeyDown("y", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Modified");
+	});
+
+	it("undo is a no-op when history is empty", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		// No mutations — undo stack is empty
+		await gridKeyDown("z", { ctrlKey: true });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
+	it("redo is a no-op when redo stack is empty", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		await gridKeyDown("y", { ctrlKey: true });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
+	it("new mutation after undo clears redo stack (redo no-ops)", async () => {
+		// Use autoSave: false so we can precisely control when saves happen.
+		const { onSave } = renderApp({ autoSave: false });
+
+		// Edit → undo → new edit → redo should be a no-op
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "First edit" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		// Undo the first edit
+		await gridKeyDown("z", { ctrlKey: true });
+
+		// New mutation clears redo
+		const modifiedRows2 = [...(rdgProps.rows as any[])];
+		modifiedRows2[0] = { ...modifiedRows2[0], col0: "Second edit" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows2, { indexes: [0], column: rdgProps.columns[0] });
+		});
+
+		// Redo should be a no-op (redo stack was cleared by the second edit)
+		await gridKeyDown("y", { ctrlKey: true });
+		// onSave should not have been called (autoSave is off, and redo was a no-op)
+		expect(onSave).not.toHaveBeenCalled();
+		// Row should still be the second edit
+		expect(rdgProps.rows[0].col0).toBe("Second edit");
+	});
+
+	it("undo of a column insert restores column count", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		// Add a column (appends to the right)
+		await user.click(screen.getByRole("button", { name: "Add column" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.columns).toHaveLength(4);
+
+		onSave.mockClear();
+
+		// Ctrl+Z should undo the column insert
+		await gridKeyDown("z", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.columns).toHaveLength(3);
+	});
+
+	it("undo of a column delete restores column count", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		expect(rdgProps.columns).toHaveLength(3);
+
+		// Delete column 0 via context menu
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByText("Delete column"));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.columns).toHaveLength(2);
+
+		onSave.mockClear();
+
+		// Ctrl+Z: undo should restore 3 columns
+		await gridKeyDown("z", { ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.columns).toHaveLength(3);
+	});
+
+	it("container-level Ctrl+Z works when no grid cell has focus", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		// Make a mutation
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		onSave.mockClear();
+
+		// Fire keydown on the container div (not on a grid cell)
+		const container = document.querySelector(".csv-editor-container") as HTMLElement;
+		fireEvent.keyDown(container, { key: "z", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Alice");
+	});
+
+	it("container-level Ctrl+Z ignores events from input elements", async () => {
+		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+
+		// Make a mutation so undo stack is non-empty
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		onSave.mockClear();
+
+		// Open the header rename modal (which has an <input>)
+		await user.click(screen.getByRole("button", { name: "Rename column" }));
+		const input = screen.getByRole("textbox");
+
+		// Fire Ctrl+Z on the input — should NOT trigger undo (native input undo should win)
+		fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(onSave).not.toHaveBeenCalled();
+	});
+});
+
+// ─── BUG 2: Shift+arrow can extend past the anchor ───────────────────────────
+
+describe("shift+arrow selection extends past anchor (BUG 2 fix)", () => {
+	// CSV_3COL has columns: Name(0), Age(1), City(2).  Anchor at col 2.
+	// Two Shift+ArrowLeft presses must reach col 0 (span 3 columns).
+
+	function shiftArrow(key: string, colIdx: number, rowIdx = 0) {
+		// Fires the DataGrid onCellKeyDown callback in SELECT mode
+		return act(() => {
+			rdgProps.onCellKeyDown?.(
+				{
+					row: rdgProps.rows?.[rowIdx],
+					column: { ...rdgProps.columns?.[colIdx], idx: colIdx },
+					rowIdx,
+					mode: "SELECT",
+					onClose: vi.fn(),
+					selectCell: vi.fn(),
+				},
+				{
+					key,
+					shiftKey: true,
+					ctrlKey: false,
+					metaKey: false,
+					altKey: false,
+					preventDefault: vi.fn(),
+					preventGridDefault: vi.fn(),
+				},
+			);
+		});
+	}
+
+	it("two Shift+ArrowLeft presses from col 2 extend selection to col 0 (3 columns wide)", () => {
+		renderApp(); // 3 columns: Name(0), Age(1), City(2)
+
+		// First, click col 2 to set anchor there via mouseDown (which sets selectionAnchor)
+		fireEvent.mouseDown(cell(0, 2));
+
+		// Shift+ArrowLeft #1: focus moves to col 1, range spans cols 1–2
+		shiftArrow("ArrowLeft", 2);
+
+		// Shift+ArrowLeft #2: focus moves to col 0, range must now span cols 0–2
+		// Before the fix this was frozen at col 1 because selectionRange.end was used
+		// (and normalizeRange kept end=2, the anchor, not the cursor).
+		shiftArrow("ArrowLeft", 2);
+
+		// Verify: the rendered columns should now have renderCell (selection is active)
+		// and the range must cover columns 0 through 2 (3 columns).
+		// The simplest way to verify without exposing internal state is to check that
+		// column 0 has a renderCell (it's in range).
+		const col0RenderCell = rdgProps.columns[0]?.renderCell;
+		expect(col0RenderCell).toBeDefined();
+
+		// Render an in-range cell (col0, row0) — should get the highlight wrapper
+		const result = col0RenderCell?.({
+			row: rdgProps.rows[0],
+			column: rdgProps.columns[0],
+			rowIdx: 0,
+		});
+		// In-range cells return a React element (not a plain string)
+		expect(result).not.toBeNull();
+		expect(typeof result).not.toBe("string");
+	});
+
+	it("Shift+ArrowRight then Shift+ArrowLeft returns to single-cell selection", () => {
+		renderApp();
+
+		// Anchor at col 0
+		fireEvent.mouseDown(cell(0, 0));
+
+		// Extend right to col 1
+		shiftArrow("ArrowRight", 0);
+
+		// Shrink back to col 0 (cursor returns through the anchor)
+		shiftArrow("ArrowLeft", 0);
+
+		// Now extend left — should go from col 0 to col −1 (clamped to 0), i.e. no change
+		// but the cursor is at col 0, so range is anchor(0)..focus(0) = single cell.
+		// The next ArrowLeft should keep it at col 0 (clamp guard).
+		// After a second ArrowLeft the selection should still be anchored at col 0.
+		shiftArrow("ArrowLeft", 0);
+
+		// Column 0 is still in the range
+		expect(rdgProps.columns[0]?.renderCell).toBeDefined();
+	});
+
+	it("Shift+click sets focus so subsequent Shift+ArrowLeft extends correctly", () => {
+		renderApp();
+
+		// Plain click: anchor at col 1
+		fireEvent.click(cell(0, 1));
+
+		// Shift+click on col 2: focus = col 2, range = 1..2
+		fireEvent.click(cell(0, 2), { shiftKey: true });
+
+		// Shift+ArrowLeft from focus(col 2) → focus moves to col 1 → range collapses to 1..1
+		shiftArrow("ArrowLeft", 2);
+
+		// A second Shift+ArrowLeft should move focus to col 0 → range 0..1
+		shiftArrow("ArrowLeft", 2);
+
+		// Col 0 should now be in the range
+		const col0RenderCell = rdgProps.columns[0]?.renderCell;
+		expect(col0RenderCell).toBeDefined();
+		const result = col0RenderCell?.({
+			row: rdgProps.rows[0],
+			column: rdgProps.columns[0],
+			rowIdx: 0,
+		});
+		expect(typeof result).not.toBe("string");
 	});
 });

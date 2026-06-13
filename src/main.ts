@@ -22,5 +22,13 @@ export default class CSVEditorPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+
+		// Refresh all open CSV editor views so new settings take effect immediately.
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CSV_EDITOR)) {
+			const view = leaf.view;
+			if (view instanceof CSVEditorView) {
+				void view.refresh();
+			}
+		}
 	}
 }
