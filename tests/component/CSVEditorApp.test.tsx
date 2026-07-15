@@ -196,6 +196,15 @@ describe("toolbar buttons", () => {
 		renderApp({ initialData: "" });
 		expect(screen.getByRole("button", { name: "Rename column" })).toBeDisabled();
 	});
+
+	it("disables Rename column and keeps every row in headerless mode", () => {
+		renderApp({ initialData: "Alice,30\nBob,25", firstRowIsHeader: false });
+
+	expect(screen.getByRole("button", { name: "Rename column" })).toBeDisabled();
+	expect(rdgProps.columns[0]?.name).toBe("Column 1");
+	expect(rdgProps.rows).toHaveLength(2);
+	expect(rdgProps.rows[0]?.col0).toBe("Alice");
+	});
 });
 
 // ─── Empty state ──────────────────────────────────────────────────────────────
@@ -1398,6 +1407,25 @@ describe("undo / redo", () => {
 		fireEvent.keyDown(container, { key: "z", ctrlKey: true });
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
 		expect(rdgProps.rows[0].col0).toBe("Alice");
+	});
+
+	it("container-level Ctrl+Y redoes when no grid cell has focus", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		const modifiedRows = [...(rdgProps.rows as any[])];
+		modifiedRows[0] = { ...modifiedRows[0], col0: "Modified" };
+		await act(async () => {
+			rdgProps.onRowsChange?.(modifiedRows, { indexes: [0], column: rdgProps.columns[0] });
+		});
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		onSave.mockClear();
+
+		const container = document.querySelector(".csv-editor-container") as HTMLElement;
+		fireEvent.keyDown(container, { key: "z", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		onSave.mockClear();
+		fireEvent.keyDown(container, { key: "y", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(rdgProps.rows[0].col0).toBe("Modified");
 	});
 
 	it("container-level Ctrl+Z ignores events from input elements", async () => {

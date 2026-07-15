@@ -11,7 +11,8 @@
 		"strictBindCallApply": true,
 		"allowSyntheticDefaultImports": true,
 		"useUnknownInCatchVariables": true,
-		"moduleResolution": "node",
+		"moduleResolution": "bundler",
+		"skipLibCheck": true,
 		"isolatedModules": true,
 		"jsx": "react-jsx",
 		"types": ["vitest/globals", "node"]

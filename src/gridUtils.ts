@@ -1,4 +1,4 @@
-import { ROW_ID_KEY, getRowId, type Position, type Row } from "./clipboardUtils";
+import { ROW_FIELD_COUNT_KEY, ROW_ID_KEY, getRowFieldCount, getRowId, type Position, type Row } from "./clipboardUtils";
 
 export function getMaxRowLength(rows: string[][]): number {
 	let maxLength = 0;
@@ -41,7 +41,7 @@ export function getNextTabPosition(
 }
 
 export function rebuildRow(row: Row, colCount: number, resolveValue: (columnIndex: number) => string): Row {
-	const nextRow = { [ROW_ID_KEY]: getRowId(row) } as Row;
+	const nextRow = { [ROW_ID_KEY]: getRowId(row), [ROW_FIELD_COUNT_KEY]: String(colCount) } as Row;
 	for (let i = 0; i < colCount; i++) {
 		nextRow[`col${i}`] = resolveValue(i);
 	}
@@ -52,6 +52,28 @@ export function objectsToRows(objs: Row[], colCount: number): string[][] {
 	return objs.map((obj) => {
 		const row: string[] = [];
 		for (let i = 0; i < colCount; i++) {
+			row.push(obj[`col${i}`] ?? "");
+		}
+		return row;
+	});
+}
+
+/**
+ * Convert rows to a 2D array, preserving each row's original serializable field
+ * count (jagged-row preservation). Rows that were never given a field count fall
+ * back to colCount. Each emitted row is clamped to [0, colCount].
+ */
+export function objectsToRowsWithFieldCounts(objs: Row[], colCount: number): string[][] {
+	return objs.map((obj) => {
+		// Rows created before jagged-row metadata existed (or by callers outside
+		// the editor) should retain the normal grid width rather than silently
+		// serializing as zero fields. An explicit metadata value of 0 remains a
+		// valid empty row.
+		const hasFieldCount = Object.prototype.hasOwnProperty.call(obj, ROW_FIELD_COUNT_KEY);
+		const declared = hasFieldCount ? getRowFieldCount(obj) : colCount;
+		const count = Math.min(Math.max(declared, 0), colCount);
+		const row: string[] = [];
+		for (let i = 0; i < count; i++) {
 			row.push(obj[`col${i}`] ?? "");
 		}
 		return row;

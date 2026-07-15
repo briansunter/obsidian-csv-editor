@@ -1,25 +1,31 @@
 export interface CSVParsed {
 	headers: string[];
 	rows: string[][];
-	eol: "\n" | "\r\n";
+	eol: CsvEol;
 	trailingNewline: boolean;
+	/** True when the raw input began with a UTF-8 BOM (U+FEFF). */
+	hasBOM: boolean;
 }
+
+export type CsvEol = "\n" | "\r\n" | "\r";
 
 export interface ParseOptions {
 	firstRowIsHeader?: boolean;
 }
 
 export interface SerializeOptions {
-	eol?: "\n" | "\r\n";
+	eol?: CsvEol;
 	trailingNewline?: boolean;
 	/** When false the header line is omitted from the output (for headerless files). */
 	firstRowIsHeader?: boolean;
+	/** When true a UTF-8 BOM (U+FEFF) is prepended to the output. */
+	hasBOM?: boolean;
 }
 
 /**
  * Sniff the most likely delimiter for `raw` by counting candidate delimiter
  * characters that appear OUTSIDE quoted regions on the first up-to-10
- * non-empty lines.
+ * non-empty logical records.
  *
  * Candidates: comma, semicolon, tab, pipe.
  *
@@ -37,12 +43,25 @@ export interface SerializeOptions {
 export function sniffDelimiter(raw: string, fallback = ","): string {
 	const candidates = [",", ";", "\t", "|"] as const;
 
-	// Split into at most 10 non-empty lines for sniffing.
+	// Split into at most 10 non-empty logical records for sniffing. Newlines
+	// inside quoted fields are part of the record and must not reset delimiter
+	// detection state.
 	const lines: string[] = [];
 	let lineStart = 0;
+	let inQuotes = false;
 	for (let i = 0; i <= raw.length && lines.length < 10; i++) {
 		const ch = raw[i];
-		if (ch === "\n" || ch === "\r" || i === raw.length) {
+
+		if (ch === '"') {
+			if (inQuotes && raw[i + 1] === '"') {
+				i++;
+			} else {
+				inQuotes = !inQuotes;
+			}
+			continue;
+		}
+
+		if (!inQuotes && (ch === "\n" || ch === "\r" || i === raw.length)) {
 			const line = raw.slice(lineStart, i).trim();
 			if (line.length > 0) lines.push(line);
 			// Skip CRLF
@@ -52,6 +71,11 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 	}
 
 	if (lines.length === 0) return fallback;
+
+	// A single non-empty logical record is not enough evidence to infer a
+	// delimiter — `hello;world` may simply contain a literal semicolon. Require
+	// at least two non-empty lines before trusting any candidate.
+	if (lines.length < 2) return fallback;
 
 	/**
 	 * Count delimiter occurrences in `line` that are outside quoted regions.
@@ -115,30 +139,31 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 export function parseCSV(raw: string, delimiter: string, options?: ParseOptions): CSVParsed {
 	const firstRowIsHeader = options?.firstRowIsHeader ?? true;
 
-	// Detect EOL style: use whichever appears first, default to "\n"
-	const crlfIndex = raw.indexOf("\r\n");
-	const lfIndex = raw.indexOf("\n");
-	let eol: "\n" | "\r\n" = "\n";
-	if (crlfIndex !== -1 && (lfIndex === -1 || crlfIndex <= lfIndex)) {
-		eol = "\r\n";
-	}
+	// Detect and strip a leading UTF-8 BOM so it does not corrupt the first cell.
+	const hasBOM = raw.length > 0 && raw.charCodeAt(0) === 0xfeff;
+	const body = hasBOM ? raw.slice(1) : raw;
+
+	// Detect the first record separator outside quoted fields. This preserves
+	// old-Mac CR files and avoids mistaking a newline embedded in a quoted cell
+	// for the file's line-ending style.
+	const eol = detectEol(body);
 
 	// Detect trailing newline before stripping
-	const trailingNewline = raw.length > 0 && (raw.endsWith("\n") || raw.endsWith("\r"));
+	const trailingNewline = body.length > 0 && (body.endsWith("\n") || body.endsWith("\r"));
 
 	// Strip trailing newline (LF or CRLF) for parsing — prevents phantom empty row
-	let toParse = raw;
-	if (raw.endsWith("\r\n")) {
-		toParse = raw.slice(0, -2);
-	} else if (raw.endsWith("\n") || raw.endsWith("\r")) {
-		toParse = raw.slice(0, -1);
+	let toParse = body;
+	if (body.endsWith("\r\n")) {
+		toParse = body.slice(0, -2);
+	} else if (body.endsWith("\n") || body.endsWith("\r")) {
+		toParse = body.slice(0, -1);
 	}
 
 	const matrix = parseCSVMatrix(toParse, delimiter);
 	if (matrix.length === 0) {
 		// Empty input → no trailing newline (nothing to trail). Non-empty but
 		// contentless input (e.g. just "\n") uses the detected trailingNewline.
-		return { headers: [], rows: [], eol, trailingNewline: raw.length === 0 ? false : trailingNewline };
+		return { headers: [], rows: [], eol, trailingNewline: body.length === 0 ? false : trailingNewline, hasBOM };
 	}
 
 	if (!firstRowIsHeader) {
@@ -147,14 +172,16 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 			rows: matrix,
 			eol,
 			trailingNewline,
+			hasBOM,
 		};
 	}
 
 	return {
-		headers: matrix[0] ?? [],
+		headers: matrix[0]!,
 		rows: matrix.slice(1),
 		eol,
 		trailingNewline,
+		hasBOM,
 	};
 }
 
@@ -224,31 +251,61 @@ export function serializeCSV(
 	// Default trailing newline to true (most text editors add one)
 	const trailingNewline = options?.trailingNewline ?? true;
 	const firstRowIsHeader = options?.firstRowIsHeader ?? true;
+	const hasBOM = options?.hasBOM ?? false;
+	const bom = hasBOM ? "\uFEFF" : "";
 
 	const lines: string[] = [];
 
-	// Completely empty grid (no headers, no rows) → always "".
-	// This covers both the with-header and headerless cases; there is nothing to
-	// serialize, and adding a trailing newline would corrupt an originally-empty file.
+	// Completely empty grid (no headers, no rows) preserves the BOM and the
+	// observable trailing-line flag captured during parsing.
 	if (headers.length === 0 && rows.length === 0) {
-		// Headerless empty grid with a trailing newline preserves "\n" round-trip.
-		if (!firstRowIsHeader && trailingNewline) return eol;
-		return "";
+		// An empty-content file that consists of a line ending is still distinct
+		// from an empty file. Preserve it in both header modes.
+		if (trailingNewline) return bom + eol;
+		return bom;
 	}
 
 	// Only emit header line when firstRowIsHeader is true (and there are headers)
+	const serializeLine = (fields: string[]): string => {
+		const line = fields.map((field) => quoteField(field, delimiter)).join(delimiter);
+		// A bare empty line is indistinguishable from no record after the parser
+		// removes a trailing separator. Quote a sole empty field so blank
+		// rows/headers created in the grid survive a save and reopen.
+		return fields.length === 1 && line === "" ? '""' : line;
+	};
+
 	if (firstRowIsHeader && headers.length > 0) {
-		lines.push(headers.map((header) => quoteField(header, delimiter)).join(delimiter));
+		lines.push(serializeLine(headers));
 	}
 
 	for (const row of rows) {
-		lines.push(row.map((cell) => quoteField(cell, delimiter)).join(delimiter));
+		lines.push(serializeLine(row));
 	}
 
-	if (lines.length === 0) return "";
-
 	const body = lines.join(eol);
-	return trailingNewline ? body + eol : body;
+	return bom + (trailingNewline ? body + eol : body);
+}
+
+function detectEol(raw: string): CsvEol {
+	let inQuotes = false;
+
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw[i];
+		if (ch === '"') {
+			if (inQuotes && raw[i + 1] === '"') {
+				i++;
+			} else {
+				inQuotes = !inQuotes;
+			}
+			continue;
+		}
+
+		if (inQuotes) continue;
+		if (ch === "\r") return raw[i + 1] === "\n" ? "\r\n" : "\r";
+		if (ch === "\n") return "\n";
+	}
+
+	return "\n";
 }
 
 function quoteField(field: string, delimiter: string): string {

@@ -42,3 +42,13 @@ For each feature, record: works as-is / broken / needs touch alternative.
 
 - A full touch-native redesign. The goal is "mobile works for the core flow", not "rebuilt for touch."
 - Performance optimisation on large CSVs (tracked separately if it becomes a concern).
+
+## Comments
+
+<!-- 2026-07-14 -->
+Status stays `ready-for-human`: this remains human/device work. Recording progress so the remaining audit is scoped.
+
+- Runtime mobile-compatibility (ADR 0005) is now actively enforced: `eslint.config.mts` bans Node built-ins and `electron` from `src/` at lint time, and CI runs the gate. See `.scratch/enforce-mobile-compat/`.
+- Already shipped toward mobile UX (commit history): an action toolbar, a clipboard fallback, and touch CSS. These narrow the "likely blockers" list above.
+- Still needs real device verification on iOS/iPadOS/Android, per this issue's acceptance criteria: the right-click context menu under touch, touch range selection, and `navigator.clipboard` paste-from-external-apps. The README "Mobile support" section documents these as unverified.
+- Agents should not self-close this — it requires a device + Obsidian Sync, which is the reason it is human-first.

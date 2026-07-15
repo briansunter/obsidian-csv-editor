@@ -37,9 +37,17 @@ describe("parseCSV", () => {
 	});
 
 	it("handles CR-only line endings", () => {
-		const result = parseCSV("a,b\r1,2", ",");
+		const raw = "a,b\r1,2\r";
+		const result = parseCSV(raw, ",");
 		expect(result.headers).toEqual(["a", "b"]);
 		expect(result.rows).toEqual([["1", "2"]]);
+		expect(result.eol).toBe("\r");
+		expect(
+			serializeCSV(result.headers, result.rows, ",", {
+				eol: result.eol,
+				trailingNewline: result.trailingNewline,
+			}),
+		).toBe(raw);
 	});
 
 	it("handles quoted fields", () => {
@@ -119,6 +127,21 @@ describe("parseCSV", () => {
 		const result = parseCSV("名前,年齢\n太郎,30", ",");
 		expect(result.headers).toEqual(["名前", "年齢"]);
 		expect(result.rows).toEqual([["太郎", "30"]]);
+	});
+
+	it("strips and restores a UTF-8 BOM", () => {
+		const raw = "\uFEFFname,age\nAlice,30\n";
+		const parsed = parseCSV(raw, ",");
+
+		expect(parsed.hasBOM).toBe(true);
+		expect(parsed.headers).toEqual(["name", "age"]);
+		expect(
+			serializeCSV(parsed.headers, parsed.rows, ",", {
+				eol: parsed.eol,
+				trailingNewline: parsed.trailingNewline,
+				hasBOM: parsed.hasBOM,
+			}),
+		).toBe(raw);
 	});
 
 	it("defaults EOL to LF when no newlines present", () => {
@@ -202,6 +225,17 @@ describe("serializeCSV", () => {
 	it("handles empty headers and rows", () => {
 		const result = serializeCSV([], [], ",", { trailingNewline: false });
 		expect(result).toBe("");
+	});
+
+	it("quotes a sole empty field when there is no trailing newline", () => {
+		expect(serializeCSV([""], [], ",", { trailingNewline: false })).toBe('""');
+		expect(serializeCSV([], [[""]], ",", { firstRowIsHeader: false, trailingNewline: false })).toBe('""');
+		expect(serializeCSV([""], [[""]], ",", { trailingNewline: false })).toBe('""\n""');
+	});
+
+	it("quotes a sole empty field when there is a trailing newline", () => {
+		expect(serializeCSV([""], [], ",", { trailingNewline: true })).toBe('""\n');
+		expect(serializeCSV([], [[""]], ",", { firstRowIsHeader: false, trailingNewline: true })).toBe('""\n');
 	});
 
 	it("serializes with semicolon delimiter", () => {
@@ -313,6 +347,16 @@ describe("sniffDelimiter", () => {
 
 	it("ignores delimiters inside quoted fields", () => {
 		const raw = '"Alice, the great";30;NYC\n"Bob, junior";25;LA\n';
+		expect(sniffDelimiter(raw)).toBe(";");
+	});
+
+	it("ignores escaped quotes while sniffing", () => {
+		const raw = '"Alice ""the great""";30\n"Bob";25\n';
+		expect(sniffDelimiter(raw)).toBe(";");
+	});
+
+	it("keeps quoted newlines from corrupting delimiter detection", () => {
+		const raw = '"one, two\nthree, four";value\n"five, six";other\n';
 		expect(sniffDelimiter(raw)).toBe(";");
 	});
 
@@ -461,9 +505,9 @@ describe("empty and newline-only round-trips (BUG 1 + BUG 5)", () => {
 		expect(out).toBe("\n");
 	});
 
-	// With firstRowIsHeader=true, "\n" is also an empty-content file — should round-trip to "".
-	// (The header-mode serializer treats an empty grid as "" regardless of trailingNewline.)
-	it('parse("\\n") → serialize === "" with firstRowIsHeader=true', () => {
+	// With firstRowIsHeader=true, the line ending is still observable file content
+	// and must not be discarded when the grid has no parsed fields.
+	it('parse("\\n") → serialize === "\\n" with firstRowIsHeader=true', () => {
 		const parsed = parseCSV("\n", ",");
 		expect(parsed.headers).toEqual([]);
 		expect(parsed.rows).toEqual([]);
@@ -472,31 +516,29 @@ describe("empty and newline-only round-trips (BUG 1 + BUG 5)", () => {
 			trailingNewline: parsed.trailingNewline,
 			firstRowIsHeader: true,
 		});
-		// An empty-content CSV in header mode has nothing to serialize → "".
-		expect(out).toBe("");
+		expect(out).toBe("\n");
 	});
 
-	// serializeCSV directly: trailingNewline=true with empty grid must not become "\n"
-	// when firstRowIsHeader=true (BUG 1 guard).
-	it("serializeCSV with empty grid and trailingNewline=true returns '' when firstRowIsHeader=true", () => {
-		expect(serializeCSV([], [], ",", { trailingNewline: true, firstRowIsHeader: true })).toBe("");
+	it("serializeCSV preserves an empty trailing line in both header modes", () => {
+		expect(serializeCSV([], [], ",", { trailingNewline: true, firstRowIsHeader: true })).toBe("\n");
+		expect(serializeCSV([], [], ",", { trailingNewline: true, firstRowIsHeader: false })).toBe("\n");
 	});
 });
 
 // ─── sniffDelimiter tie-breaking ─────────────────────────────────────────────
 
 describe("sniffDelimiter tie-breaking", () => {
-	it("falls back to the fallback delimiter when min counts are 0 and totals are equal", () => {
-		// Construct a single-line string where comma and semicolon each appear exactly once.
-		// Both get min=1, total=1 — iteration order picks comma first, so comma wins;
-		// the test asserts the tie is resolved deterministically (comma < semicolon in iteration).
-		// The key requirement from the spec: the fallback path is NOT hit when candidates appear.
+	it("returns the fallback for a single physical line", () => {
+		// A punctuation mark in one line is data just as likely as it is a delimiter.
+		// Auto-detection requires at least two non-empty lines of evidence.
 		const raw = "a,b;c";
 		const result = sniffDelimiter(raw, "|");
-		// comma and semicolon each appear once; comma is tried first in the candidates array
-		// and becomes `best`; semicolon ties on min but loses the total tie-break (also 1).
-		// The result is "," — not the fallback "|".
-		expect(result).not.toBe("|");
+		expect(result).toBe("|");
+	});
+
+	it("resolves equal multi-line candidates deterministically", () => {
+		const raw = "a,b;c\nx,y;z";
+		expect(sniffDelimiter(raw, "|")).toBe(",");
 	});
 
 	it("returns fallback when all candidates have equal zero counts (no delimiter found)", () => {

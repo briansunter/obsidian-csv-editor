@@ -1,6 +1,6 @@
 # Add undo / redo across cell edits
 
-Status: ready-for-agent
+Status: ready-for-human
 
 The plugin has no in-app undo / redo. With auto-save firing 300ms after the last edit (ADR 0002), a misclick into the wrong cell is committed to disk before the user can react. Recovery today is git / iCloud / Obsidian Sync history — which is *external* and discontinuous from the editing flow.
 
@@ -60,3 +60,13 @@ Two new buttons in the existing toolbar: Undo, Redo. Disabled state when the sta
 - Undoing across file switches (each file has its own history).
 - A history *panel* visualising the stack.
 - Formula evaluation or computed-cell undo — ADR 0007 makes those non-features.
+
+## Comments
+
+<!-- 2026-07-14 -->
+Status moved to `ready-for-human`: undo/redo is now implemented and in the tree, pending human verification/closure.
+
+- Implemented as the recommended **snapshot stack** in `src/history.ts` (`createHistory`, `pushSnapshot`, `undo`, `redo`; `HISTORY_CAP = 100`). Because the grid uses immutable updates, snapshots store references without deep cloning.
+- Cmd/Ctrl+Z undoes; Cmd/Ctrl+Shift+Z redoes; toolbar Undo/Redo buttons are wired in `src/CSVEditorApp.tsx`. Sort is correctly excluded (view-only, ADR 0004).
+- Undoing across an auto-save rewrites the file, honouring the **Auto-save** contract from `CONTEXT.md` (disk follows the user's logical state, not just the visible grid).
+- Covered by `tests/unit/history.test.ts` and the component/browser grid suites. CONTEXT.md documents it as the **Undo / Redo** term; README lists the shortcuts and behaviour.

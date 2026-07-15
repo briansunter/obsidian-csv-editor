@@ -1,8 +1,43 @@
-import tseslint from 'typescript-eslint';
+import { builtinModules } from "node:module";
+import type { Linter } from "eslint";
+import tseslint from "typescript-eslint";
 import obsidianmd from "eslint-plugin-obsidianmd";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import { globalIgnores } from "eslint/config";
+
+// Node built-ins that must not be imported from src/. Per ADR 0005 the plugin
+// runs in a sandboxed browser context on Obsidian mobile; a node:* / electron
+// import breaks the build only at bundle time. This surfaces it at lint time.
+// Internal "_"-prefixed modules are skipped (they are not user-importable).
+const nodeBuiltinImportPaths = builtinModules
+	.filter((m) => !m.startsWith("_"))
+	.flatMap((m) => [
+		{
+			name: m,
+			message:
+				"Node built-ins are not available on Obsidian mobile (ADR 0005).",
+		},
+		{
+			name: `node:${m}`,
+			message:
+				"Node built-ins are not available on Obsidian mobile (ADR 0005).",
+		},
+	]);
+nodeBuiltinImportPaths.push({
+	name: "electron",
+	message:
+		"Electron is desktop-only; this plugin must run on mobile (ADR 0005).",
+});
+
+// eslint-plugin-obsidianmd ships `configs.recommended` as an iterable of flat
+// config objects, but its type also admits a single-config / undefined form.
+// Normalise to a (Config | Config[])[] so the spread below is type-safe while
+// staying runtime-identical (the recommended config is always iterable today).
+const obsidianRecommended = (obsidianmd.configs?.recommended ?? []) as (
+	| Linter.Config
+	| Linter.Config[]
+)[];
 
 export default tseslint.config(
 	// Ignore generated/vendored directories and files globally
@@ -38,8 +73,10 @@ export default tseslint.config(
 		},
 	},
 	// Obsidianmd recommended config covers .ts and .tsx with type-aware rules
-	...obsidianmd.configs.recommended,
-	// Add react-hooks plugin so eslint-disable-next-line comments referencing it work
+	...obsidianRecommended,
+	// Add react-hooks plugin so eslint-disable-next-line comments referencing it work.
+	// no-restricted-imports actively enforces the mobile-compatibility constraint
+	// (ADR 0005): no Node built-ins or electron may be imported from src/.
 	{
 		files: ["src/**/*.ts", "src/**/*.tsx"],
 		plugins: {
@@ -47,6 +84,10 @@ export default tseslint.config(
 		},
 		rules: {
 			...reactHooks.configs.recommended.rules,
+			"no-restricted-imports": [
+				"error",
+				{ paths: nodeBuiltinImportPaths },
+			],
 		},
 	},
 	// Override: narrow type-aware rules to src/ only by disabling them for test files.

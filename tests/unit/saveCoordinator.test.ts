@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SaveCoordinator } from "../../src/saveCoordinator";
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+	let resolve!: () => void;
+	const promise = new Promise<void>((resolvePromise) => {
+		resolve = resolvePromise;
+	});
+	return { promise, resolve };
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+describe("SaveCoordinator", () => {
+	it("serializes a newer edit after an in-flight save", async () => {
+		const saves: string[] = [];
+		const pending = new Map<string, ReturnType<typeof deferred>>();
+		const save = vi.fn((text: string) => {
+			saves.push(text);
+			const result = deferred();
+			pending.set(text, result);
+			return result.promise;
+		});
+		const coordinator = new SaveCoordinator({ save, autoSave: false, autoSaveDelay: 0 });
+
+		const flush = coordinator.saveNow("first");
+		await vi.waitFor(() => expect(save).toHaveBeenCalledWith("first"));
+		coordinator.schedule("second");
+
+		pending.get("first")!.resolve();
+		await vi.waitFor(() => expect(save).toHaveBeenCalledWith("second"));
+		expect(saves).toEqual(["first", "second"]);
+
+		pending.get("second")!.resolve();
+		await flush;
+		expect(coordinator.isDirty()).toBe(false);
+	});
+
+	it("debounces to the latest snapshot", async () => {
+		vi.useFakeTimers();
+		const save = vi.fn().mockResolvedValue(undefined);
+		const coordinator = new SaveCoordinator({ save, autoSave: true, autoSaveDelay: 100 });
+
+		coordinator.schedule("first");
+		await vi.advanceTimersByTimeAsync(50);
+		coordinator.schedule("second");
+		await vi.advanceTimersByTimeAsync(99);
+		expect(save).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+		expect(save).toHaveBeenCalledWith("second");
+		await vi.waitFor(() => expect(coordinator.isDirty()).toBe(false));
+	});
+
+	it("keeps the latest snapshot dirty after a failed save", async () => {
+		const error = new Error("disk full");
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const coordinator = new SaveCoordinator({
+			save: vi.fn().mockRejectedValue(error),
+			autoSave: false,
+			autoSaveDelay: 0,
+		});
+
+		await coordinator.saveNow("unsaved");
+
+		expect(coordinator.isDirty()).toBe(true);
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", error);
+	});
+
+	it("flushes cleanly when there is no pending snapshot", async () => {
+		const coordinator = new SaveCoordinator({
+			save: vi.fn().mockResolvedValue(undefined),
+			autoSave: true,
+			autoSaveDelay: 0,
+		});
+
+		await expect(coordinator.flush()).resolves.toBeUndefined();
+	});
+});

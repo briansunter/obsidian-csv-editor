@@ -16,6 +16,8 @@ export interface GridSnapshot {
 	sortColumns?: SortColumn[];
 	/** Column widths at the time of the snapshot, so undo/redo restores widths. */
 	columnWidths?: ColumnWidths;
+	/** Number of header fields to serialize at the time of the snapshot. */
+	headerFieldCount?: number;
 }
 
 /** Maximum number of undo steps retained. */

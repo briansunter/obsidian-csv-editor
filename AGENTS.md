@@ -9,8 +9,11 @@ src/
   main.ts            # Plugin entry — registers the view and settings tab
   csvView.tsx        # FileView that renders the React app into the leaf
   CSVEditorApp.tsx   # Grid component (react-data-grid wrapper)
-  csvParser.ts       # RFC 4180 parse / serialize
+  csvParser.ts       # RFC 4180 parse / serialize + delimiter sniffing
   clipboardUtils.ts  # Range / TSV helpers for copy/paste
+  gridUtils.ts       # Tab navigation, row rebuild, cell-position helpers
+  history.ts         # Undo/redo snapshot stack (cap 100)
+  saveCoordinator.ts # Serializes onSave calls so the latest edit always wins
   settings.ts        # Settings tab + defaults
 manifest.json        # Obsidian plugin manifest
 versions.json        # version → minAppVersion map
@@ -23,21 +26,28 @@ Bundle output is `main.js` at the repo root. It is gitignored — release artifa
 
 - **Package manager: Bun.** Use `bun install`, `bun run dev`, `bun run build`. Do not commit `package-lock.json`.
 - **Bundler: esbuild** via `esbuild.config.mjs`.
-- **Lint: ESLint** with `eslint-plugin-obsidianmd`. Run `bun run lint`.
-- **Types: strict TypeScript.** Imports from `obsidian` provide the plugin API.
+- **Lint: ESLint** with `eslint-plugin-obsidianmd`. Run `bun run lint`. A `no-restricted-imports` rule actively bans Node built-ins and `electron` from `src/` (ADR 0005); build scripts (`esbuild.config.mjs`, `version-bump.mjs`) are exempt via `globalIgnores`.
+- **Types: strict TypeScript.** `bun run build` type-checks `src/`; `bun run test:types` type-checks `tests/` + vitest configs.
+- **Tests: Vitest.** Unit/component tests under `tests/` and a Chromium browser suite (`tests/browser/`).
 
 ### Common commands
 
 ```bash
 bun install
-bun run dev      # watch + rebuild
-bun run build    # type-check + production bundle
+bun run dev          # watch + rebuild
+bun run build        # type-check src/ + production bundle
 bun run lint
+bun run test         # default unit + component suite
+bun run test:unit    # unit + component
+bun run test:browser # browser suite (Chromium via Playwright)
+bun run test:types   # type-check tests + vitest configs
+bun run test:coverage
 ```
+
 
 ## Plugin lifecycle
 
-`main.ts` is intentionally tiny: it loads settings, registers the view (`registerView` + `registerExtensions(["csv"], ...)`), and adds the settings tab. All real logic lives in `CSVEditorApp.tsx`.
+`main.ts` is intentionally tiny: it loads settings, registers the view (`registerView` + `registerExtensions(["csv"], ...)`), and adds the settings tab. Grid behavior lives in `CSVEditorApp.tsx`; file lifecycle and serialized-save coordination live in `csvView.tsx` and `saveCoordinator.ts`.
 
 The view (`csvView.tsx`) is a `FileView` that mounts a React root in `contentEl`. On `onLoadFile` it reads the file content, mounts `CSVEditorApp`, and passes an `onSave` callback that writes back via `app.vault.modify`. On `onUnloadFile` it unmounts the React root.
 
@@ -72,9 +82,9 @@ The view (`csvView.tsx`) is a `FileView` that mounts a React root in `contentEl`
 
 ## References
 
-- Obsidian API: https://docs.obsidian.md
-- Plugin guidelines: https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines
-- react-data-grid: https://github.com/adazzle/react-data-grid
+- Obsidian API: <https://docs.obsidian.md>
+- Plugin guidelines: <https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines>
+- react-data-grid: <https://github.com/adazzle/react-data-grid>
 
 ## Agent skills
 

@@ -16,5 +16,16 @@ jobs:
               with:
                   bun-version: latest
             - run: bun install --frozen-lockfile
+            # Type-check src/ and production bundle
             - run: bun run build
+            # Lint (incl. the no-restricted-imports mobile-compat rule, ADR 0005)
             - run: bun run lint
+            # Type-check test sources + vitest configs in isolation
+            - run: bun run test:types
+            # Unit + component tests
+            - run: bun run test:unit
+            # Coverage gate (enforces thresholds; runs the same suite with coverage)
+            - run: bun run test:coverage
+            # Browser suite needs a Chromium binary; install it reproducibly
+            - run: bunx playwright install --with-deps chromium
+            - run: bun run test:browser

@@ -8,7 +8,7 @@ The grid UI looks spreadsheet-y because that's the best way to render a CSV. The
 
 ## What *is* in scope (just not built)
 
-**Undo / redo across cell edits.** Currently absent — auto-save fires 300ms after a misclick and the only recovery path is git / iCloud / Obsidian Sync history. This is a real gap, not a scope stance, and is tracked in `.scratch/undo-redo/`. Adding an in-memory history stack is a smaller change than adding formulas and does not violate this ADR.
+**Undo / redo across cell edits.** This is now shipped as an in-memory, per-file history stack capped at 100 snapshots (`src/history.ts`). Auto-save can still commit a misclick quickly, but Cmd/Ctrl+Z restores the prior grid state and rewrites the file; the history is dropped when the view closes. This remains a value-editing feature and does not violate this ADR.
 
 ## Implication
 

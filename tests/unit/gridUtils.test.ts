@@ -5,6 +5,7 @@ import {
 	getMaxRowLength,
 	getNextTabPosition,
 	objectsToRows,
+	objectsToRowsWithFieldCounts,
 	rebuildRow,
 } from "../../src/gridUtils";
 
@@ -123,6 +124,30 @@ describe("objectsToRows", () => {
 	it("handles colCount=0", () => {
 		const rows = [createRow(["a"])];
 		expect(objectsToRows(rows, 0)).toEqual([[]]);
+	});
+
+	it("preserves jagged row field counts for serialization", () => {
+		const rows = [createRow(["a", "b"]), createRow(["c", "d", "e"])];
+		expect(objectsToRowsWithFieldCounts(rows, 3)).toEqual([
+			["a", "b"],
+			["c", "d", "e"],
+		]);
+	});
+
+	it("clamps preserved field counts to the current grid width", () => {
+		const rows = [createRow(["a", "b", "c"]), createRow(["d"])];
+		expect(objectsToRowsWithFieldCounts(rows, 2)).toEqual([["a", "b"], ["d"]]);
+	});
+
+	it("renders an absent cell as empty when metadata still includes it", () => {
+		const row = createRow(["a", "b"]);
+		delete row.col1;
+		expect(objectsToRowsWithFieldCounts([row], 2)).toEqual([["a", ""]]);
+	});
+
+	it("falls back to the grid width when row metadata is absent", () => {
+		const row = { __csvEditorRowId: "row-1", col0: "a" } as ReturnType<typeof createRow>;
+		expect(objectsToRowsWithFieldCounts([row], 2)).toEqual([["a", ""]]);
 	});
 });
 

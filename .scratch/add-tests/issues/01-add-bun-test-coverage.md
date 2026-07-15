@@ -1,6 +1,6 @@
 # Add `bun test` coverage for parser, clipboard, and grid state
 
-Status: ready-for-agent
+Status: ready-for-human
 
 The repo has no automated tests today. Manual testing in a real vault is the only safety net, which makes the upcoming parser swap (`.scratch/replace-csv-parser/`) and the planned undo/redo work (`.scratch/undo-redo/`) high-risk. Add `bun test` coverage for the parts where regressions would be silent.
 
@@ -24,7 +24,7 @@ Fixtures to cover:
 - Escaped quotes (`a,b\n"she said ""hi""",2\n`)
 - Embedded newlines in quoted fields (`a,b\n"line1\nline2",2\n`)
 - Trailing newline vs no trailing newline (preserve which one the source had — currently unclear from the parser code)
-- `\r\n` vs `\n` line endings (the parser handles both; serialize emits `\n` — document or fix)
+- `\r\n`, `\n`, and `\r` line endings (preserve the source style)
 - Semicolon, tab, and pipe delimiters
 - Empty file
 - Headers-only (no data rows)
@@ -69,3 +69,14 @@ A single test that parses every file under `tests/fixtures/`, serialises, and as
 - UI / interaction tests for the React grid (Playwright or similar) — too heavy for what this gains today. Manual testing in a vault remains the UI strategy.
 - Performance benchmarks (the 10k-row smoke test is the only bound).
 - Mocking `react-data-grid` itself — test the data layer, not the rendering library.
+
+## Comments
+
+<!-- 2026-07-14 -->
+Status moved to `ready-for-human`: the test harness this issue asked for is now implemented and in the tree, pending human verification/closure.
+
+- The runner is **Vitest**, not `bun test` — `package.json` exposes `test`, `test:unit`, `test:browser`, `test:types`, `test:coverage`. (`bun test` would not drive the Vitest/JSDOM/Playwright setup the suite needs.)
+- Unit tests cover the parser, clipboard, grid, history, and save-coordination layers under `tests/unit/`; grid interactions are covered under `tests/component/` and `tests/browser/` (Chromium via Playwright). Current baseline: 296 tests passing across 6 files.
+- The **round-trip regression catcher** this issue called "the most important coverage" is codified in `tests/unit/csvParser.test.ts` (semantic parse → serialize preservation, with byte-identical assertions for canonical input, including all three EOL styles, trailing-newline preservation, BOM, and the four delimiters). Redundant optional quoting is intentionally canonicalized and documented in `README.md` / `CONTEXT.md`. Coverage thresholds (lines/functions/statements 95%, branches 90%) are enforced via `vitest.config.ts` and run in CI.
+- CI (`.github/workflows/lint.yml`) now runs build, lint, `test:types`, unit/component tests, coverage, and the browser suite.
+- Header behaviour is now partly governed by the global `firstRowIsHeader` setting (ADR 0009) — the acceptance bullet assuming ADR 0006's unconditional header is superseded.

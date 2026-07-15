@@ -27,7 +27,9 @@ export default class CSVEditorPlugin extends Plugin {
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CSV_EDITOR)) {
 			const view = leaf.view;
 			if (view instanceof CSVEditorView) {
-				void view.refresh();
+				void view.refresh().catch((error: unknown) => {
+					console.error("CSV Editor could not refresh after settings changed", error);
+				});
 			}
 		}
 	}

@@ -9,6 +9,8 @@ export interface SelectionRange {
 }
 
 export const ROW_ID_KEY = "__csvEditorRowId";
+/** Hidden key holding the number of fields a row should serialize to (jagged-row preservation). */
+export const ROW_FIELD_COUNT_KEY = "__csvEditorFieldCount";
 
 export type Row = Record<string, string> & { [ROW_ID_KEY]: string };
 
@@ -20,13 +22,18 @@ function createRowId(): string {
 }
 
 export function createRow(cells: readonly string[], colCount = cells.length): Row {
-	const row = { [ROW_ID_KEY]: createRowId() } as Row;
+	const row = { [ROW_ID_KEY]: createRowId(), [ROW_FIELD_COUNT_KEY]: String(cells.length) } as Row;
 
 	for (let i = 0; i < colCount; i++) {
 		row[`col${i}`] = cells[i] ?? "";
 	}
 
 	return row;
+}
+
+/** Read a row's serializable field count (0 when unset). */
+export function getRowFieldCount(row: Row): number {
+	return Number(row[ROW_FIELD_COUNT_KEY]) || 0;
 }
 
 export function getRowId(row: Row): string {
@@ -122,6 +129,20 @@ export function parseTSV(text: string): string[][] {
 					i++;
 					continue;
 				}
+				// Be defensive about malformed clipboard data such as `"a"x\tb`.
+				// Consume the unexpected suffix so the parser always makes progress
+				// instead of repeatedly processing the same character forever.
+				if (i < n && text[i] !== "\r" && text[i] !== "\n") {
+					const lastCell = row.length - 1;
+					while (i < n && text[i] !== "\t" && text[i] !== "\r" && text[i] !== "\n") {
+						row[lastCell] = row[lastCell]! + text[i];
+						i++;
+					}
+					if (i < n && text[i] === "\t") {
+						i++;
+						continue;
+					}
+				}
 				// Fall through to newline / end handling
 			} else {
 				// Unquoted cell: read until tab or newline
@@ -161,7 +182,10 @@ export function parseTSV(text: string): string[][] {
 }
 
 export function makeEmptyRow(colCount: number): Row {
-	return createRow([], colCount);
+	const row = createRow([], colCount);
+	// An appended empty row emits colCount fields (matches the existing grid contract).
+	row[ROW_FIELD_COUNT_KEY] = String(colCount);
+	return row;
 }
 
 let inMemoryClipboard = "";

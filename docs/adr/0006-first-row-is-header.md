@@ -1,5 +1,8 @@
 # First row is always treated as the header
 
+> **Superseded by [ADR 0009 — Global header mode setting (`firstRowIsHeader`)](./0009-global-header-mode-setting.md).**
+> The "always, no toggle" stance below is now configurable via the global `firstRowIsHeader` setting (default `true`, preserving this ADR's default). 0009 supersedes only the "no opt-out" point; the trade-off analysis here remains the rationale for the default. Kept for history.
+
 `parseCSV` splits the parsed matrix into `{ headers: matrix[0], rows: matrix.slice(1) }` and the entire UI is built around the header being editable as a separate concept (the **Rename column** toolbar action, column reordering by header). There is no setting for "this CSV has no header row," and the typed value path assumes headers are strings.
 
 Trade-off: opening a CSV whose first row is data (server log dumps, raw sensor exports, numeric-only files, GTFS-style transit feeds) presents that row as the column names. The user can rename them, but the typed first row is still consumed as a header — it can only be recovered by reading the file in another tool.

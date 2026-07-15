@@ -3,6 +3,7 @@ import {
 	ROW_ID_KEY,
 	createRow,
 	extractRangeAsTSV,
+	getRowFieldCount,
 	getRowId,
 	isInRange,
 	makeEmptyRow,
@@ -47,6 +48,13 @@ describe("getRowId", () => {
 	it("returns the row ID", () => {
 		const row = createRow(["a"]);
 		expect(getRowId(row)).toBe(row[ROW_ID_KEY]);
+	});
+});
+
+describe("getRowFieldCount", () => {
+	it("returns zero for rows without serialization metadata", () => {
+		const row = { [ROW_ID_KEY]: "row-1" } as ReturnType<typeof createRow>;
+		expect(getRowFieldCount(row)).toBe(0);
 	});
 });
 
@@ -208,6 +216,11 @@ describe("parseTSV", () => {
 
 	it("parses quoted cell at end of row with trailing newline", () => {
 		expect(parseTSV('"a"\t"b"\n"c"\t"d"')).toEqual([["a", "b"], ["c", "d"]]);
+	});
+
+	it("makes progress on malformed quoted clipboard data", () => {
+		expect(parseTSV('"a"x\tb')).toEqual([["ax", "b"]]);
+		expect(parseTSV('"a"x\nb')).toEqual([["ax"], ["b"]]);
 	});
 });
 
