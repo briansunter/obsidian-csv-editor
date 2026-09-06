@@ -102,4 +102,37 @@ describe("selection rectangle + clipboard (strengthened)", () => {
 		expect(csv).not.toContain("Alice");
 		expect(csv.trim().split("\n")[1]).toBe(",30,NYC");
 	});
+
+	it("aborts a paste when the destination column identity is lost before the clipboard resolves", async () => {
+		const { user, onSave } = renderApp({ autoSave: false });
+		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
+
+		let resolveRead!: (v: string) => void;
+		Object.defineProperty(navigator, "clipboard", {
+			value: {
+				writeText: vi.fn().mockResolvedValue(undefined),
+				readText: vi.fn(() => new Promise<string>((res) => { resolveRead = res; })),
+			},
+			writable: true,
+			configurable: true,
+		});
+
+		// Focus the NYC cell (row 0, col 2 "City") and start a paste.
+		const cells = await screen.findAllByRole("gridcell");
+		await user.click(cells[2]!);
+		fireEvent.keyDown(screen.getByRole("grid"), { key: "v", ctrlKey: true });
+
+		// Delete the destination column before the clipboard resolves.
+		fireEvent.contextMenu(cells[2]!);
+		await user.click(screen.getByRole("menuitem", { name: "Delete column" }));
+
+		resolveRead("P\tQ");
+		await new Promise((r) => setTimeout(r, 50));
+
+		// Paste aborted: two columns remain, no pasted content, nothing saved.
+		const after = await screen.findAllByRole("gridcell");
+		expect(after).toHaveLength(4);
+		expect(document.body.textContent).not.toContain("P");
+		expect(onSave).not.toHaveBeenCalled();
+	});
 });

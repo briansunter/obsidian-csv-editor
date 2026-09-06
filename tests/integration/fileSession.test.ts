@@ -1,197 +1,397 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { SaveCoordinator } from "../../src/saveCoordinator";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TFile } from "obsidian";
+import { CSVEditorView, readPersistedRecovery } from "../../src/csvView";
+import CSVEditorPlugin from "../../src/main";
+import type { SaveCoordinator } from "../../src/saveCoordinator";
 
 /**
- * File-session invariants for the save path used by CSVEditorView.
+ * File-session invariants exercised against the REAL CSVEditorView.
  *
- * CSVEditorView itself needs a live Obsidian leaf (FileView, contentEl,
- * workspace events), which the unit environment cannot construct faithfully.
- * These tests therefore drive the real SaveCoordinator — the component that
- * owns every file-session guarantee (serialized saves, dirty tracking,
- * failure retention) — against a fake vault with deferred promises, one
- * coordinator per open pane/session, mirroring how the view wires one
- * coordinator per loaded file.
+ * The App layer is stubbed at the module boundary (vi.mock below): the stub
+ * honors the exact view↔App contract — one SaveCoordinator per mount, flush /
+ * discard callbacks via onFlushReady / onDiscardReady, onDirtyChange(dirty,
+ * draftText) with the CSV text — without pulling react-data-grid into the
+ * unit environment. The vault is fake with deferred reads and failing writes,
+ * and its process() is a dumb recorder: it applies whatever the view's
+ * saveToDisk callback returns and never resolves conflicts itself.
  */
 
-interface Deferred {
-	promise: Promise<void>;
-	resolve: () => void;
+interface StubStore {
+	props: any;
+	coordinator: SaveCoordinator | null;
+	mounts: number;
+	unmounts: number;
+}
+
+function stubStore(): StubStore {
+	return (globalThis as unknown as { __csvAppStub: StubStore }).__csvAppStub;
+}
+
+vi.mock("../../src/CSVEditorApp", async () => {
+	const React = await import("react");
+	const { SaveCoordinator } = await import("../../src/saveCoordinator");
+	const store: StubStore = { props: null, coordinator: null, mounts: 0, unmounts: 0 };
+	(globalThis as unknown as { __csvAppStub?: StubStore }).__csvAppStub = store;
+	function StubCSVEditorApp(props: any): any {
+		const [coordinator] = React.useState(
+			() =>
+				new SaveCoordinator({
+					save: (text: string) => props.onSave(text),
+					autoSave: props.autoSave,
+					autoSaveDelay: props.autoSaveDelay,
+					onDirtyChange: () => {},
+				}),
+		);
+		store.props = props;
+		store.coordinator = coordinator;
+		props.onFlushReady?.(() => coordinator.flush());
+		props.onDiscardReady?.(() => coordinator.discardPending());
+		React.useEffect(() => {
+			store.mounts += 1;
+			return () => {
+				store.unmounts += 1;
+				// Best-effort unmount flush, mirroring the real App.
+				coordinator.flush().catch(() => {});
+			};
+		}, []);
+		return React.createElement("div", { "data-testid": "stub-app" }, props.initialData);
+	}
+	return { default: StubCSVEditorApp };
+});
+
+interface Deferred<T> {
+	promise: Promise<T>;
+	resolve: (value: T) => void;
 	reject: (error: unknown) => void;
 }
 
-function deferred(): Deferred {
-	let resolve!: () => void;
+function deferred<T>(): Deferred<T> {
+	let resolve!: (value: T) => void;
 	let reject!: (error: unknown) => void;
-	const promise = new Promise<void>((res, rej) => {
+	const promise = new Promise<T>((res, rej) => {
 		resolve = res;
 		reject = rej;
 	});
 	return { promise, resolve, reject };
 }
 
-/** Minimal vault stub: versioned files plus controllable async modify gates. */
-function makeVault() {
-	const files = new Map<string, { content: string; rev: number }>();
-	const writes: { path: string; content: string; rev: number }[] = [];
+/** Fake vault: versioned in-memory files, deferred reads, failing writes. */
+function makeFakeVault() {
+	const files = new Map<string, string>();
+	const writes: { path: string; content: string }[] = [];
+	const processCalls: { path: string }[] = [];
+	const modifyHandlers: ((file: TFile) => void)[] = [];
+	let readGate: Deferred<string> | null = null;
+	let modifyImpl: ((path: string, content: string) => Promise<void>) | null = null;
 	return {
 		writes,
-		seed(path: string, content: string) {
-			files.set(path, { content, rev: 0 });
+		processCalls,
+		seed(path: string, content: string): void {
+			files.set(path, content);
 		},
-		read(path: string): { content: string; rev: number } {
-			const file = files.get(path);
-			if (!file) throw new Error(`file not found: ${path}`);
-			return { ...file };
+		content(path: string): string | undefined {
+			return files.get(path);
 		},
-		/** Optimistic-concurrency write: rejects when baseRev is stale. */
-		modify(path: string, content: string, baseRev: number, gate?: Deferred): Promise<void> {
-			const file = files.get(path);
-			if (!file) return Promise.reject(new Error(`file not found: ${path}`));
-			const apply = () => {
-				const current = files.get(path)!;
-				if (baseRev !== current.rev) {
-					throw new Error(`stale revision: base ${baseRev}, current ${current.rev}`);
+		setReadGate(gate: Deferred<string> | null): void {
+			readGate = gate;
+		},
+		setModifyImpl(impl: ((path: string, content: string) => Promise<void>) | null): void {
+			modifyImpl = impl;
+		},
+		async read(file: TFile): Promise<string> {
+			if (readGate) return readGate.promise;
+			const current = files.get(file.path);
+			if (current === undefined) throw new Error(`file not found: ${file.path}`);
+			return current;
+		},
+		async modify(file: TFile, content: string): Promise<void> {
+			if (modifyImpl) return modifyImpl(file.path, content);
+			if (!files.has(file.path)) throw new Error(`file not found: ${file.path}`);
+			files.set(file.path, content);
+			writes.push({ path: file.path, content });
+		},
+		/** Dumb recorder: applies the callback result verbatim, no conflict logic. */
+		async process(file: TFile, fn: (data: string) => string): Promise<string> {
+			processCalls.push({ path: file.path });
+			const disk = files.get(file.path);
+			if (disk === undefined) throw new Error(`file not found: ${file.path}`);
+			const next = fn(disk);
+			if (next !== disk) {
+				if (modifyImpl) {
+					await modifyImpl(file.path, next);
+				} else {
+					files.set(file.path, next);
+					writes.push({ path: file.path, content: next });
 				}
-				files.set(path, { content, rev: current.rev + 1 });
-				writes.push({ path, content, rev: current.rev + 1 });
-			};
-			if (gate) {
-				return gate.promise.then(apply);
 			}
-			try {
-				apply();
-				return Promise.resolve();
-			} catch (error) {
-				return Promise.reject(error instanceof Error ? error : new Error(String(error)));
-			}
+			return next;
 		},
-		content(path: string): string {
-			return files.get(path)?.content ?? "";
+		on(_event: string, handler: (file: TFile) => void): unknown {
+			modifyHandlers.push(handler);
+			return {};
+		},
+		emitModify(file: TFile): void {
+			for (const handler of modifyHandlers) handler(file);
+		},
+		externalWrite(path: string, content: string): void {
+			files.set(path, content);
 		},
 	};
 }
 
+type FakeVault = ReturnType<typeof makeFakeVault>;
+
+function makeFile(path: string): TFile {
+	const file = new TFile();
+	(file as unknown as { path: string }).path = path;
+	(file as unknown as { name: string }).name = path.split("/").pop() ?? path;
+	return file;
+}
+
+function makeContentEl(): HTMLElement {
+	const el = document.createElement("div");
+	(el as unknown as { empty: () => void }).empty = () => {
+		el.innerHTML = "";
+	};
+	(el as unknown as { addClasses: (classes: string[]) => void }).addClasses = (classes: string[]) => {
+		for (const cls of classes) el.classList.add(cls);
+	};
+	(el as unknown as { addClass: (cls: string) => void }).addClass = (cls: string) => {
+		el.classList.add(cls);
+	};
+	return el;
+}
+
+async function makePlugin(
+	stored: unknown,
+	leaves: { view: unknown }[] = [],
+): Promise<CSVEditorPlugin> {
+	const plugin = new (CSVEditorPlugin as unknown as new () => CSVEditorPlugin)();
+	(plugin as unknown as { loadData: () => Promise<unknown> }).loadData = () => Promise.resolve(stored);
+	(plugin as unknown as { saveData: (data: unknown) => Promise<void> }).saveData = vi.fn(() =>
+		Promise.resolve(),
+	);
+	(plugin as unknown as { app: unknown }).app = {
+		workspace: { getLeavesOfType: () => leaves },
+	};
+	await plugin.loadSettings();
+	return plugin;
+}
+
+function makeView(plugin: CSVEditorPlugin, vault: FakeVault, file: TFile): CSVEditorView {
+	const view = new CSVEditorView({} as never, plugin as never);
+	(view as unknown as { app: unknown }).app = { vault };
+	(view as unknown as { file: TFile }).file = file;
+	(view as unknown as { contentEl: HTMLElement }).contentEl = makeContentEl();
+	(view as unknown as { registerEvent: (event: unknown) => unknown }).registerEvent = (
+		event: unknown,
+	) => event;
+	return view;
+}
+
+/** Drive an edit through the stub App exactly as the real App would. */
+function simulateEdit(text: string): void {
+	const store = stubStore();
+	store.coordinator!.schedule(text);
+	store.props.onDirtyChange(true, text);
+}
+
+async function waitForStubContent(content: string): Promise<void> {
+	await vi.waitFor(() => expect(stubStore().props?.initialData).toBe(content));
+}
+
+const openViews: { view: CSVEditorView; file: TFile }[] = [];
+
+async function openFile(plugin: CSVEditorPlugin, vault: FakeVault, path: string): Promise<CSVEditorView> {
+	const file = makeFile(path);
+	const view = makeView(plugin, vault, file);
+	openViews.push({ view, file });
+	await view.onLoadFile(file);
+	return view;
+}
+
+beforeEach(() => {
+	CSVEditorView.recoveryByPath.clear();
+	try {
+		globalThis.localStorage?.clear();
+	} catch {
+		// Storage may be unavailable; the static map still isolates tests.
+	}
+	const store = stubStore();
+	store.props = null;
+	store.coordinator = null;
+	store.mounts = 0;
+	store.unmounts = 0;
+});
+
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+	// Directly unmount any roots left mounted so React state cannot leak
+	// across tests (no saves: the vaults are discarded with the test).
+	for (const { view } of openViews.splice(0)) {
+		const root = (view as unknown as { root?: { unmount: () => void } | null }).root;
+		try {
+			root?.unmount();
+		} catch {
+			// Already unmounted.
+		}
+		(view as unknown as { root?: null }).root = null;
+	}
 });
 
-describe("file sessions over SaveCoordinator + fake vault", () => {
-	it("save-fails-during-close keeps the draft recoverable", async () => {
-		const vault = makeVault();
-		vault.seed("a.csv", "h\n1\n");
+describe("CSVEditorView file sessions", () => {
+	it("save-fails → unload → reopen offers the recovery draft", async () => {
 		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("h\n1\n");
 
-		const gate = deferred();
-		let gateOpen = true;
-		const coordinator = new SaveCoordinator({
-			save: (text) => vault.modify("a.csv", text, 0, gateOpen ? gate : undefined),
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
+		simulateEdit("h\n1\ndraft\n");
+		expect(view.getPendingDraft()).toBe("h\n1\ndraft\n");
 
-		// Close begins: flush the pending draft, but the disk write fails.
-		// The flush rejects, the draft stays dirty, and the failure is recorded.
-		const close = coordinator.saveNow("h\n1\ndraft\n");
-		gate.reject(new Error("disk full"));
-		await expect(close).rejects.toThrow("disk full");
+		// Disk writes now fail; the unload flush rejects and the draft is stashed.
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		const file = (view as unknown as { file: TFile }).file;
+		await view.onUnloadFile(file);
 
-		expect(coordinator.isDirty()).toBe(true);
-		expect(coordinator.getLastError()).toMatchObject({ message: "disk full" });
-		expect(vault.content("a.csv")).toBe("h\n1\n");
-
-		// Retry after the failure: the retained draft is written verbatim.
-		gateOpen = false;
-		await coordinator.saveNow("h\n1\ndraft\n");
-		expect(coordinator.isDirty()).toBe(false);
-		expect(coordinator.getLastError()).toBe(null);
-		expect(vault.content("a.csv")).toBe("h\n1\ndraft\n");
+		expect(vault.writes).toHaveLength(0);
+		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\ndraft\n");
+		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\ndraft\n");
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+
+		// Reopen with a fresh view while the disk still holds the old content:
+		// the stashed draft is rendered instead, marked dirty, with a notice.
+		vault.setModifyImpl(null);
+		const beforeMounts = stubStore().mounts;
+		const reopened = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("h\n1\ndraft\n");
+
+		expect(stubStore().mounts).toBeGreaterThan(beforeMounts);
+		expect(reopened.getPendingDraft()).toBe("h\n1\ndraft\n");
+		expect(reopened.getRecoveryNotice()).toMatch(/Recovered unsaved changes.*review and save or discard/);
+		expect(vault.content("a.csv")).toBe("h\n1\n");
+		expect(vault.writes).toHaveLength(0);
+	});
+
+	it("conflict → reload never rewrites the discarded local content", async () => {
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "base\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("base\n1\n");
+
+		simulateEdit("base\n1\nlocal\n");
+
+		// External change diverges from the dirty baseline → conflict, no clobber.
+		vault.externalWrite("a.csv", "base\n1\nexternal\n");
+		const file = (view as unknown as { file: TFile }).file;
+		vault.emitModify(file);
+		await vi.waitFor(() => expect(view.hasConflict()).toBe(true));
+		expect(view.getConflict()).toEqual({ diskContent: "base\n1\nexternal\n" });
+		expect(stubStore().props.initialData).toBe("base\n1\n");
+		expect(vault.content("a.csv")).toBe("base\n1\nexternal\n");
+
+		const mountsBefore = stubStore().mounts;
+		const unmountsBefore = stubStore().unmounts;
+		await view.resolveConflict("reload");
+		await waitForStubContent("base\n1\nexternal\n");
+		// Let the old coordinator's unmount-cleanup flush settle.
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		expect(view.hasConflict()).toBe(false);
+		expect(view.getPendingDraft()).toBe(null);
+		// Reload remounts once (old root unmounted, new root mounted).
+		expect(stubStore().unmounts).toBe(unmountsBefore + 1);
+		expect(stubStore().mounts).toBe(mountsBefore + 1);
+		// The discarded local draft must never reach the disk.
+		expect(vault.writes.filter((write) => write.content.includes("local"))).toHaveLength(0);
+		expect(vault.writes).toHaveLength(0);
+		expect(vault.content("a.csv")).toBe("base\n1\nexternal\n");
+		expect(consoleSpy).not.toHaveBeenCalledWith(
+			"CSV Editor save failed",
+			expect.objectContaining({ message: expect.stringContaining("local") }),
+		);
 	});
 
 	it("edit-during-refresh-read preserves the newer revision", async () => {
-		const vault = makeVault();
+		const vault = makeFakeVault();
 		vault.seed("a.csv", "h\n1\n");
-		const inFlight = deferred();
-		let gate: Deferred | null = inFlight;
-		const coordinator = new SaveCoordinator({
-			// First write hangs (refresh read in progress); later writes pass through.
-			save: (text) => {
-				const current = gate;
-				gate = null;
-				return vault.modify("a.csv", text, vault.read("a.csv").rev, current ?? undefined);
-			},
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("h\n1\n");
+		const mountsAfterLoad = stubStore().mounts;
 
-		const flush = coordinator.saveNow("h\n1\n");
+		// The refresh re-read hangs; a newer edit lands while it is in flight.
+		const gate = deferred<string>();
+		vault.setReadGate(gate);
+		const refreshPromise = view.refresh();
 		await Promise.resolve();
-		// A newer edit lands while the first save is still in flight.
-		coordinator.schedule("h\n1\nnewer\n");
-		inFlight.resolve();
-		await flush;
+		simulateEdit("h\n1\nnewer\n");
+		gate.resolve("h\n1\n");
+		await refreshPromise;
+		vault.setReadGate(null);
 
-		expect(vault.content("a.csv")).toBe("h\n1\nnewer\n");
-		expect(coordinator.isDirty()).toBe(false);
+		// The stale read must not clobber the newer local revision.
+		expect(view.getPendingDraft()).toBe("h\n1\nnewer\n");
+		expect(stubStore().props.initialData).toBe("h\n1\n");
+		expect(stubStore().mounts).toBe(mountsAfterLoad);
+		expect(vault.writes).toHaveLength(0);
 	});
 
-	it("two-pane stale save conflicts: loser stays dirty, winner content survives", async () => {
-		const vault = makeVault();
-		vault.seed("shared.csv", "h\nbase\n");
+	it("resize-only settings change applies live with no remount and no save", async () => {
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("h\n1\n");
+		(plugin as unknown as { app: unknown }).app = {
+			workspace: { getLeavesOfType: () => [{ view }] },
+		};
+
+		const mountsBefore = stubStore().mounts;
+		const unmountsBefore = stubStore().unmounts;
+		const renderAppSpy = vi.spyOn(view as unknown as { renderApp: (...args: unknown[]) => void }, "renderApp");
+		const applySpy = vi.spyOn(view, "applyPresentationSettings");
+		const refreshSpy = vi.spyOn(view, "refresh");
+
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		await plugin.saveSettings();
+		await vi.waitFor(() =>
+			expect(stubStore().props.allowColumnResize).toBe(plugin.settings.allowColumnResize),
+		);
+
+		expect(applySpy).toHaveBeenCalledTimes(1);
+		expect(refreshSpy).not.toHaveBeenCalled();
+		expect(renderAppSpy).not.toHaveBeenCalled();
+		// Same root re-render: no unmount, no fresh mount, no disk write.
+		expect(stubStore().unmounts).toBe(unmountsBefore);
+		expect(stubStore().mounts).toBe(mountsBefore);
+		expect(vault.writes).toHaveLength(0);
+	});
+
+	it("latest onDirtyChange snapshot wins for recovery when a save is in flight", async () => {
 		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("h\n1\n");
 
-		// Both panes read rev 0.
-		const baseA = vault.read("shared.csv");
-		const baseB = vault.read("shared.csv");
+		// Two rapid snapshots: the view must stash the latest (B), not the first (A).
+		simulateEdit("h\n1\nA\n");
+		simulateEdit("h\n1\nB\n");
+		expect(view.getPendingDraft()).toBe("h\n1\nB\n");
 
-		const paneA = new SaveCoordinator({
-			save: (text) => vault.modify("shared.csv", text, baseA.rev),
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
-		const paneB = new SaveCoordinator({
-			save: (text) => vault.modify("shared.csv", text, baseB.rev),
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		const file = (view as unknown as { file: TFile }).file;
+		await view.onUnloadFile(file);
 
-		await paneA.saveNow("h\nfrom-a\n");
-		expect(vault.content("shared.csv")).toBe("h\nfrom-a\n");
-
-		// Pane B is stale: its write is rejected and its draft stays dirty.
-		await expect(paneB.saveNow("h\nfrom-stale-b\n")).rejects.toThrow("stale revision");
-		expect(paneB.isDirty()).toBe(true);
-		expect(vault.content("shared.csv")).toBe("h\nfrom-a\n");
-	});
-
-	it("old session completion after file switch leaves the new file untouched", async () => {
-		const vault = makeVault();
-		vault.seed("old.csv", "h\nold\n");
-		vault.seed("new.csv", "h\nnew\n");
-
-		const oldGate = deferred();
-		const oldSession = new SaveCoordinator({
-			save: (text) => vault.modify("old.csv", text, 0, oldGate),
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
-		const newSession = new SaveCoordinator({
-			save: (text) => vault.modify("new.csv", text, 0),
-			autoSave: false,
-			autoSaveDelay: 0,
-		});
-
-		// Switch files while the old session still has a save in flight.
-		const oldFlush = oldSession.saveNow("h\nold-edit\n");
-		await newSession.saveNow("h\nnew-edit\n");
-		expect(vault.content("new.csv")).toBe("h\nnew-edit\n");
-
-		// The old session completes late: it must land on the old file only.
-		oldGate.resolve();
-		await oldFlush;
-		expect(vault.content("old.csv")).toBe("h\nold-edit\n");
-		expect(vault.content("new.csv")).toBe("h\nnew-edit\n");
-		expect(newSession.isDirty()).toBe(false);
+		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\nB\n");
+		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\nB\n");
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
 	});
 });

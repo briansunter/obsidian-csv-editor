@@ -17,9 +17,10 @@ import {
 	type SortColumn,
 	renderTextEditor,
 } from "react-data-grid";
-import { parseCSV, serializeCSV, type SerializeOptions } from "./csvParser";
+import { parseCSVWithDiagnostics, serializeCSV, type CsvDiagnostic, type SerializeOptions } from "./csvParser";
 import {
 	createRow,
+	encodeClipboardMatrix,
 	extractRangeAsTSV,
 	getRowFieldCount,
 	getRowId,
@@ -50,7 +51,15 @@ interface CSVEditorAppProps {
 	/** Called once on mount with a flush function that saves pending changes. */
 	onFlushReady?: (flush: () => Promise<void>) => void;
 	/** Called whenever the grid has unsaved changes (dirty=true) or after a successful save (dirty=false). */
-	onDirtyChange?: (dirty: boolean) => void;
+	onDirtyChange?: (dirty: boolean, draftText?: string) => void;
+	/** Called once on mount with a discard function that drops pending saves. */
+	onDiscardReady?: (discard: () => void) => void;
+	saveError?: unknown;
+	conflictDiskContent?: string | null;
+	recoveryNotice?: string | null;
+	onRetrySave?: () => void;
+	onResolveConflict?: (action: "reload" | "overwrite" | "keep") => void;
+	onDismissNotices?: () => void;
 }
 
 interface ContextMenuState {
@@ -121,8 +130,8 @@ function isClipboardWriteOk(result: unknown): boolean {
 	}
 	return true;
 }
-export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange }: CSVEditorAppProps) {
-	const parsedCSV = useMemo(() => parseCSV(initialData, delimiter, { firstRowIsHeader }), [delimiter, initialData, firstRowIsHeader]);
+export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices }: CSVEditorAppProps) {
+	const parsedCSV = useMemo(() => parseCSVWithDiagnostics(initialData, delimiter, { firstRowIsHeader }), [delimiter, initialData, firstRowIsHeader]);
 	// Preserve the original file's encoding and line-structure metadata on save.
 	const serializeOptions = useMemo<SerializeOptions>(
 		() => ({ eol: parsedCSV.eol, trailingNewline: parsedCSV.trailingNewline, hasBOM: parsedCSV.hasBOM }),
@@ -168,17 +177,27 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	// The moving "focus" end of a shift+arrow selection — tracked independently of
 	// normalizeRange so the cursor can move through the anchor in either direction.
 	const selectionFocus = useRef<Position | null>(null);
+	// True while the shift key is held during a mouse-driven selection sequence.
+	// The grid fires onSelectedCellChange after mousedown and BEFORE click, so a
+	// shift-click destination would otherwise overwrite the anchor before the
+	// click handler can extend from it.
+	const shiftHeldRef = useRef(false);
 	const isDragging = useRef(false);
 	const dragStart = useRef<Position | null>(null);
 	// Undo/redo history: mutable ref so pushes don't trigger re-renders.
 	const historyRef = useRef<HistoryState>(createHistory());
 	// F04: document session token captured before async clipboard reads; bumped on mount.
 	const docSessionRef = useRef(0);
+	// True once the component unmounts; stale async continuations must not commit.
+	const disposedRef = useRef(false);
 	// F04: latest-state mirror for use inside async clipboard continuations.
 	const stateRef = useRef({ rows: [] as Row[], columns: [] as CSVColumn[], headerFieldCount: 0, sortColumns: [] as SortColumn[], sortedRows: [] as Row[], columnWidths: new Map() as ColumnWidths });
 	// F08: last failed cut for retry.
 	const pendingCutRef = useRef<null | { tsv: string }>(null);
 	const [clipboardError, setClipboardError] = useState<string | null>(null);
+	// Malformed-CSV findings from the initial parse (observational only).
+	const [csvDiagnostics, setCsvDiagnostics] = useState<CsvDiagnostic[]>(() => parsedCSV.diagnostics);
+	const [diagnosticsDismissed, setDiagnosticsDismissed] = useState(false);
 
 	const clearRangeSelection = useCallback(() => {
 		selectionAnchor.current = null;
@@ -227,23 +246,37 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		return indexById;
 	}, [rows]);
 
-	// F04: mirror latest state each render for async paste/cut continuations.
-	stateRef.current = { rows, columns, headerFieldCount, sortColumns, sortedRows, columnWidths };
+	// F04: mirror latest state for async paste/cut continuations (effect, not render).
+	useEffect(() => {
+		stateRef.current = { rows, columns, headerFieldCount, sortColumns, sortedRows, columnWidths };
+	});
 
 	const getOwnerDoc = useCallback(
 		(): Document => containerRef.current?.ownerDocument ?? document,
 		[],
 	);
 
-	const getOwnerBody = useCallback(
-		(): HTMLElement => containerRef.current?.ownerDocument?.body ?? document.body,
-		[],
-	);
-
 	// F04: bump the document session on mount so stale async pastes can abort.
 	useEffect(() => {
 		docSessionRef.current += 1;
+		disposedRef.current = false;
+		return () => {
+			disposedRef.current = true;
+		};
 	}, []);
+
+	// Live presentation settings: apply allowColumnResize without remount.
+	useEffect(() => {
+		// eslint-disable-next-line react-hooks/set-state-in-effect
+		setColumns((cols) => cols.map((c) => ({ ...c, resizable: allowColumnResize })));
+	}, [allowColumnResize]);
+
+	// Keep diagnostics in sync with the parsed input; re-show on new input.
+	useEffect(() => {
+		// eslint-disable-next-line react-hooks/set-state-in-effect
+		setCsvDiagnostics(parsedCSV.diagnostics);
+		setDiagnosticsDismissed(false);
+	}, [parsedCSV]);
 
 	const renderedColumns = useMemo(
 		() =>
@@ -277,22 +310,32 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const saveNow = useCallback(
 		async (targetRows: Row[] = rows, targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
 			const csvText = buildCsvText(targetRows, targetColumns, targetHeaderFC);
+			onDirtyChange?.(true, csvText);
 			try {
 				await coordinator.saveNow(csvText);
 			} catch {
 				// Already logged by SaveCoordinator; rejection signals dirty-not-saved.
 			}
 		},
-		[buildCsvText, columns, coordinator, headerFieldCount, rows],
+		[buildCsvText, columns, coordinator, headerFieldCount, onDirtyChange, rows],
 	);
 
 	const triggerSave = useCallback(
 		(targetRows: Row[], targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
 			const csvText = buildCsvText(targetRows, targetColumns, targetHeaderFC);
+			onDirtyChange?.(true, csvText);
 			coordinator.schedule(csvText);
 		},
-		[buildCsvText, columns, coordinator, headerFieldCount],
+		[buildCsvText, columns, coordinator, headerFieldCount, onDirtyChange],
 	);
+
+	const handleRetrySave = useCallback(() => {
+		if (onRetrySave) {
+			onRetrySave();
+			return;
+		}
+		void saveNow();
+	}, [onRetrySave, saveNow]);
 
 	/**
 	 * Capture the current grid state as a snapshot for the undo stack.
@@ -458,8 +501,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	// saves before unmounting. Also install a fire-and-forget fallback on unmount.
 	useEffect(() => {
 		onFlushReady?.(() => coordinator.flush());
+		onDiscardReady?.(() => {
+			coordinator.clearTimer();
+			(coordinator as unknown as { discardPending?: () => void }).discardPending?.();
+		});
 
 		return () => {
+			disposedRef.current = true;
 			// Fire-and-forget fallback flush on unmount (best-effort, async cannot be awaited here).
 			// The awaited path is csvView's onUnloadFile, which calls the registered flush.
 			// Swallow rejection here — failure is already logged and dirty state retained.
@@ -476,6 +524,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		const handleKey = (event: globalThis.KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
+				shiftHeldRef.current = false;
 				setContextMenu(null);
 				try {
 					gridRef.current?.selectCell(
@@ -518,6 +567,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 		const handlePointerUp = () => {
 			isDragging.current = false;
+			shiftHeldRef.current = false;
 		};
 
 		gridEl.addEventListener("pointermove", handlePointerMove);
@@ -592,23 +642,40 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	);
 
 	const handleSelectedCellChange = useCallback((args: CellSelectArgs<Row>) => {
-		// F10: plain navigation resets the selection anchor/focus and clears any range.
-		// Shift+arrow and shift+click manage selectionAnchor/Focus themselves and do not
-		// route through selectCell, so reaching here means plain navigation.
 		const newPos: Position = {
 			idx: args.column.idx,
 			rowIdx: args.rowIdx,
 		};
 		currentCellPosition.current = newPos;
+		// Shift-held sequences (mousedown with shiftKey → select change → click)
+		// extend from the existing anchor instead of resetting it. The grid
+		// fires onSelectedCellChange after mousedown and BEFORE click, so an
+		// unconditional reset here would clobber the anchor with the destination.
+		if (shiftHeldRef.current) {
+			const anchor = selectionAnchor.current ?? selectionFocus.current ?? newPos;
+			if (!selectionAnchor.current) {
+				selectionAnchor.current = anchor;
+			}
+			selectionFocus.current = newPos;
+			setSelectionRange(normalizeRange(anchor, newPos));
+			setHasCellSelected(true);
+			return;
+		}
+		// F10: plain navigation resets the selection anchor/focus and clears any range.
+		// Shift+arrow and shift+click manage selectionAnchor/Focus themselves and do not
+		// route through selectCell, so reaching here means plain navigation.
 		selectionAnchor.current = newPos;
 		selectionFocus.current = newPos;
 		setSelectionRange(null);
 		setHasCellSelected(true);
 	}, []);
 
-	const handleCellMouseDown = useCallback((args: CellMouseArgs<Row>) => {
+	const handleCellMouseDown = useCallback((args: CellMouseArgs<Row>, event?: CellMouseEvent) => {
 		const pos = { idx: args.column.idx, rowIdx: args.rowIdx };
 		currentCellPosition.current = pos;
+		// Track shift so the subsequent onSelectedCellChange can extend rather
+		// than reset. Cleared on mouseup/click/Escape.
+		shiftHeldRef.current = (event as unknown as { shiftKey?: boolean } | undefined)?.shiftKey === true;
 		// Do NOT touch the selection anchor here: onCellMouseDown fires before
 		// onCellClick and cannot tell a plain click from a shift+click (no shiftKey
 		// is available on CellMouseArgs). Resetting the anchor would make shift+click
@@ -634,6 +701,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				// anchor must NOT move on shift+click so that subsequent shift+clicks extend
 				// from the same origin (Excel semantics).
 				currentCellPosition.current = clickPosition;
+				shiftHeldRef.current = false;
 				return;
 			}
 
@@ -643,6 +711,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			setSelectionRange(null);
 			args.selectCell(false);
 			currentCellPosition.current = clickPosition;
+			shiftHeldRef.current = false;
 		},
 		[],
 	);
@@ -734,19 +803,36 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	/**
 	 * F04: apply a parsed TSV grid at the latest position for a captured destination.
+	 * The destination column is re-resolved by identity (key + header value);
+	 * when the identity is lost the paste aborts with no partial write.
 	 * Returns false when the destination row/column vanished (paste aborted).
 	 */
 	const applyPasteAtLatest = useCallback(
-		(destRowId: string, destColKey: string, destColIdxFallback: number, grid: string[][]): boolean => {
+		(destRowId: string, destColKey: string, destHeaderValue: string, destIndex: number, grid: string[][]): boolean => {
 			const latest = stateRef.current;
 			const latestSorted = latest.sortedRows;
 			const visibleIdx = latestSorted.findIndex((r) => getRowId(r) === destRowId);
 			if (visibleIdx === -1) return false;
 
-			let startCol = latest.columns.findIndex((c) => c.key === destColKey);
-			if (startCol === -1) {
-				startCol = Math.min(Math.max(destColIdxFallback, 0), latest.columns.length);
+			// Re-resolve the destination column by identity: prefer the column
+			// still at the same key with the same header value; else a unique
+			// header-value match; else abort (no positional fallback).
+			let startCol = -1;
+			const atKey = latest.columns.findIndex((c) => c.key === destColKey);
+			if (atKey !== -1 && (latest.columns[atKey]?.headerValue ?? "") === destHeaderValue) {
+				startCol = atKey;
+			} else {
+				const matches: number[] = [];
+				latest.columns.forEach((c, i) => {
+					if ((c.headerValue ?? "") === destHeaderValue) matches.push(i);
+				});
+				if (matches.length === 1) {
+					startCol = matches[0]!;
+				} else {
+					return false;
+				}
 			}
+			void destIndex;
 
 			let maxColNeeded = latest.columns.length;
 			for (const pasteRow of grid) {
@@ -814,13 +900,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	const retryClipboardCut = useCallback(() => {
 		const pending = pendingCutRef.current;
+		/* istanbul ignore next: Retry only renders while a failed cut is pending, so pending is always non-null here. */
 		if (!pending) {
-			setClipboardError(null);
+			if (!disposedRef.current) setClipboardError(null);
 			return;
 		}
+		const sessionToken = docSessionRef.current;
 		void (async () => {
 			try {
 				const result = (await writeClipboard(pending.tsv)) as unknown;
+				if (disposedRef.current) return;
+				if (sessionToken !== docSessionRef.current) return;
 				if (!isClipboardWriteOk(result)) {
 					reportClipboardFailure("Cut failed: clipboard write was rejected.", pending.tsv);
 					return;
@@ -828,6 +918,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				pendingCutRef.current = null;
 				setClipboardError(null);
 			} catch {
+				if (disposedRef.current) return;
+				if (sessionToken !== docSessionRef.current) return;
 				reportClipboardFailure("Cut failed: clipboard write threw.", pending.tsv);
 			}
 		})();
@@ -957,50 +1049,70 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				// F08: await the write and verify cells are unchanged before clearing.
 				if (selectionRange) {
 					const range = selectionRange;
-					const snapshot: string[] = [];
+					const snapshot: { rowId: string; colKey: string; value: string }[] = [];
 					for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+						const snapRow = sortedRows[r];
+						if (!snapRow) continue;
+						const snapRowId = getRowId(snapRow);
 						for (let c = range.start.idx; c <= range.end.idx; c++) {
-							snapshot.push(sortedRows[r]?.[`col${c}`] ?? "");
+							snapshot.push({ rowId: snapRowId, colKey: `col${c}`, value: snapRow[`col${c}`] ?? "" });
 						}
 					}
 					const tsv = extractRangeAsTSV(sortedRows, range);
+					const sessionToken = docSessionRef.current;
 					void (async () => {
 						let result: unknown;
 						try {
 							result = (await writeClipboard(tsv)) as unknown;
 						} catch {
+							if (disposedRef.current) return;
 							reportClipboardFailure("Cut failed: clipboard write threw.", tsv);
 							return;
 						}
 						if (!isClipboardWriteOk(result)) {
+							if (disposedRef.current) return;
 							reportClipboardFailure("Cut failed: clipboard write was rejected.", tsv);
 							return;
 						}
-						const latest = stateRef.current.sortedRows;
-						let i = 0;
-						for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
-							for (let c = range.start.idx; c <= range.end.idx; c++, i++) {
-								if ((latest[r]?.[`col${c}`] ?? "") !== snapshot[i]) return;
-							}
-						}
+						if (disposedRef.current) return;
+						if (sessionToken !== docSessionRef.current) return;
 						const latestState = stateRef.current;
+						const rowById = new Map<string, Row>();
+						latestState.rows.forEach((row) => {
+							rowById.set(getRowId(row), row);
+						});
+						// Abort entirely if any snapshotted row is missing or changed.
+						for (const entry of snapshot) {
+							const current = rowById.get(entry.rowId);
+							if (!current) return;
+							if ((current[entry.colKey] ?? "") !== entry.value) return;
+						}
 						const idToSource = new Map<string, number>();
 						latestState.rows.forEach((row, index) => {
 							idToSource.set(getRowId(row), index);
 						});
 						const nextRows = [...latestState.rows];
-						for (let visibleRowIdx = range.start.rowIdx; visibleRowIdx <= range.end.rowIdx; visibleRowIdx++) {
-							const visibleRow = latestState.sortedRows[visibleRowIdx];
-							const sourceIndex = visibleRow ? (idToSource.get(getRowId(visibleRow)) ?? -1) : -1;
+						const cleared = new Set<string>();
+						const touchedRowIds = new Set<string>();
+						for (const entry of snapshot) {
+							if (cleared.has(`${entry.rowId}:${entry.colKey}`)) continue;
+							cleared.add(`${entry.rowId}:${entry.colKey}`);
+							const sourceIndex = idToSource.get(entry.rowId) ?? -1;
 							if (sourceIndex === -1) continue;
 							const nextRow = { ...nextRows[sourceIndex]! };
-							for (let colIdx = range.start.idx; colIdx <= range.end.idx; colIdx++) {
-								nextRow[`col${colIdx}`] = "";
-							}
-							nextRow[ROW_FIELD_COUNT_KEY] = String(
-								Math.max(getRowFieldCount(nextRow), range.end.idx + 1),
-							);
+							nextRow[entry.colKey] = "";
 							nextRows[sourceIndex] = nextRow;
+							touchedRowIds.add(entry.rowId);
+						}
+						for (const rowId of touchedRowIds) {
+							const sourceIndex = idToSource.get(rowId) ?? -1;
+							if (sourceIndex === -1) continue;
+							nextRows[sourceIndex] = {
+								...nextRows[sourceIndex]!,
+								[ROW_FIELD_COUNT_KEY]: String(
+									Math.max(getRowFieldCount(nextRows[sourceIndex]!), range.end.idx + 1),
+								),
+							};
 						}
 						commitLatest(nextRows, latestState.columns, latestState.sortColumns, latestState.headerFieldCount);
 					})();
@@ -1008,30 +1120,38 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				}
 
 				const pos: Position = { idx: args.column.idx, rowIdx: args.rowIdx };
+				const posRow = sortedRows[pos.rowIdx];
+				const posRowId = posRow ? getRowId(posRow) : "";
+				const posColKey = args.column.key;
 				const snapshotValue = sortedRows[pos.rowIdx]?.[args.column.key] ?? "";
 				const singleTsv = extractRangeAsTSV(sortedRows, { start: pos, end: pos });
+				const singleSession = docSessionRef.current;
 				void (async () => {
 					let result: unknown;
 					try {
 						result = (await writeClipboard(singleTsv)) as unknown;
 					} catch {
+						if (disposedRef.current) return;
 						reportClipboardFailure("Cut failed: clipboard write threw.", singleTsv);
 						return;
 					}
 					if (!isClipboardWriteOk(result)) {
+						if (disposedRef.current) return;
 						reportClipboardFailure("Cut failed: clipboard write was rejected.", singleTsv);
 						return;
 					}
+					if (disposedRef.current) return;
+					if (singleSession !== docSessionRef.current) return;
 					const latest = stateRef.current;
-					const visibleRow = latest.sortedRows[pos.rowIdx];
-					if (!visibleRow) return;
-					if ((visibleRow[args.column.key] ?? "") !== snapshotValue) return;
-					const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === getRowId(visibleRow));
+					const current = latest.rows.find((r) => getRowId(r) === posRowId);
+					if (!current) return;
+					if ((current[posColKey] ?? "") !== snapshotValue) return;
+					const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === posRowId);
 					if (sourceIndex === -1) return;
 					const nextRows = [...latest.rows];
 					nextRows[sourceIndex] = {
 						...nextRows[sourceIndex]!,
-						[args.column.key]: "",
+						[posColKey]: "",
 						[ROW_FIELD_COUNT_KEY]: String(
 							Math.max(getRowFieldCount(nextRows[sourceIndex]!), args.column.idx + 1),
 						),
@@ -1053,14 +1173,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				const destRow = sortedRows[destPos.rowIdx];
 				const destRowId = destRow ? getRowId(destRow) : "";
 				const destColKey = columns[destPos.idx]?.key ?? `col${destPos.idx}`;
+				const destHeaderValue = columns[destPos.idx]?.headerValue ?? "";
+				const destIndex = destPos.idx;
 				const sessionToken = docSessionRef.current;
 				void readClipboard().then((raw: unknown) => {
+					if (disposedRef.current) return;
 					if (sessionToken !== docSessionRef.current) return;
 					const text = normalizeClipboardText(raw);
 					const grid = parseTSV(text);
 					if (grid.length === 0) return;
 					if (!destRowId) return;
-					applyPasteAtLatest(destRowId, destColKey, destPos.idx, grid);
+					applyPasteAtLatest(destRowId, destColKey, destHeaderValue, destIndex, grid);
 				});
 			}
 		},
@@ -1068,7 +1191,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		);
 
 	const handleCellCopy = useCallback((args: CellCopyArgs<Row>, event: ClipboardEvent<HTMLDivElement>) => {
-		event.clipboardData?.setData("text/plain", args.row[args.column.key] ?? "");
+		event.clipboardData?.setData("text/plain", encodeClipboardMatrix([[args.row[args.column.key] ?? ""]]));
 	}, []);
 
 	const handleCellPaste = useCallback(
@@ -1090,10 +1213,11 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			// args row/column position; return the row unchanged to avoid double-apply.
 			const visibleIdx = sortedRows.findIndex((r) => getRowId(r) === getRowId(args.row));
 			if (visibleIdx === -1) return args.row;
-			applyPasteAtLatest(getRowId(args.row), args.column.key, args.column.idx, matrix);
+			const destCol = columns.find((c) => c.key === args.column.key);
+			applyPasteAtLatest(getRowId(args.row), args.column.key, destCol?.headerValue ?? "", args.column.idx, matrix);
 			return args.row;
 		},
-		[applyPasteAtLatest, sortedRows],
+		[applyPasteAtLatest, columns, sortedRows],
 	);
 
 	const insertRowAbove = useCallback(() => {
@@ -1186,13 +1310,22 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			if (index === insertIdx) return makeCol(index);
 			return makeCol(index, columns[index - 1]?.headerValue ?? "");
 		});
-		const nextRows = rows.map((row) =>
-			rebuildRow(row, nextColumns.length, (columnIndex) => {
-				if (columnIndex < insertIdx) return row[`col${columnIndex}`] ?? "";
-				if (columnIndex === insertIdx) return "";
-				return row[`col${columnIndex - 1}`] ?? "";
-			}),
-		);
+		const oldColCount = columns.length;
+		const nextRows = rows.map((row) => {
+			const hasFC = Object.prototype.hasOwnProperty.call(row, ROW_FIELD_COUNT_KEY);
+			const declared = hasFC ? getRowFieldCount(row) : oldColCount;
+			const fieldCount = Math.min(declared + 1, nextColumns.length);
+			return rebuildRow(
+				row,
+				nextColumns.length,
+				(columnIndex) => {
+					if (columnIndex < insertIdx) return row[`col${columnIndex}`] ?? "";
+					if (columnIndex === insertIdx) return "";
+					return row[`col${columnIndex - 1}`] ?? "";
+				},
+				{ fieldCount },
+			);
+		});
 
 		// Shift column widths: columns at insertIdx and above shift right by one.
 		const nextWidths = new Map<string, { type: "resized" | "measured"; width: number }>();
@@ -1218,9 +1351,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		clearRangeSelection();
 		// F09: remap sort keys instead of resetting so sorts survive column edits.
 		const nextSort = remapSort(sortColumns, { type: "insert", index: insertIdx });
-		commit(nextRows, nextColumns, nextSort, firstRowIsHeader ? nextColumns.length : 0, triggerSave);
+		commit(nextRows, nextColumns, nextSort, firstRowIsHeader ? headerFieldCount + 1 : 0, triggerSave);
 		setContextMenu(null);
-	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, makeCol, rows, sortColumns, triggerSave]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns, triggerSave]);
 
 	const insertColumnRight = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1236,13 +1369,22 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			if (index === insertIdx) return makeCol(index);
 			return makeCol(index, columns[index - 1]?.headerValue ?? "");
 		});
-		const nextRows = rows.map((row) =>
-			rebuildRow(row, nextColumns.length, (columnIndex) => {
-				if (columnIndex < insertIdx) return row[`col${columnIndex}`] ?? "";
-				if (columnIndex === insertIdx) return "";
-				return row[`col${columnIndex - 1}`] ?? "";
-			}),
-		);
+		const oldColCountRight = columns.length;
+		const nextRows = rows.map((row) => {
+			const hasFC = Object.prototype.hasOwnProperty.call(row, ROW_FIELD_COUNT_KEY);
+			const declared = hasFC ? getRowFieldCount(row) : oldColCountRight;
+			const fieldCount = Math.min(declared + 1, nextColumns.length);
+			return rebuildRow(
+				row,
+				nextColumns.length,
+				(columnIndex) => {
+					if (columnIndex < insertIdx) return row[`col${columnIndex}`] ?? "";
+					if (columnIndex === insertIdx) return "";
+					return row[`col${columnIndex - 1}`] ?? "";
+				},
+				{ fieldCount },
+			);
+		});
 
 		// Shift column widths: columns at insertIdx and above shift right by one.
 		const nextWidths = new Map<string, { type: "resized" | "measured"; width: number }>();
@@ -1268,9 +1410,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		clearRangeSelection();
 		// F09: remap sort keys instead of resetting so sorts survive column edits.
 		const nextSortRight = remapSort(sortColumns, { type: "insert", index: insertIdx });
-		commit(nextRows, nextColumns, nextSortRight, firstRowIsHeader ? nextColumns.length : 0, triggerSave);
+		commit(nextRows, nextColumns, nextSortRight, firstRowIsHeader ? headerFieldCount + 1 : 0, triggerSave);
 		setContextMenu(null);
-	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, makeCol, rows, sortColumns, triggerSave]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns, triggerSave]);
 
 	const deleteColumn = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1285,12 +1427,20 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		const nextColumns = columns
 			.filter((_, index) => index !== deletedIdx)
 			.map((column, index) => makeCol(index, column.headerValue));
-		const nextRows = rows.map((row) =>
-			rebuildRow(row, nextColumns.length, (columnIndex) => {
-				const sourceColumnIdx = columnIndex < deletedIdx ? columnIndex : columnIndex + 1;
-				return row[`col${sourceColumnIdx}`] ?? "";
-			}),
-		);
+		const nextRows = rows.map((row) => {
+			const hasFC = Object.prototype.hasOwnProperty.call(row, ROW_FIELD_COUNT_KEY);
+			const declared = hasFC ? getRowFieldCount(row) : columns.length;
+			const fieldCount = Math.max(deletedIdx < declared ? declared - 1 : declared, 0);
+			return rebuildRow(
+				row,
+				nextColumns.length,
+				(columnIndex) => {
+					const sourceColumnIdx = columnIndex < deletedIdx ? columnIndex : columnIndex + 1;
+					return row[`col${sourceColumnIdx}`] ?? "";
+				},
+				{ fieldCount },
+			);
+		});
 
 		// Shift column widths: remove the deleted column; columns above shift left.
 		const nextWidths = new Map<string, { type: "resized" | "measured"; width: number }>();
@@ -1324,7 +1474,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			nextRows,
 			nextColumns,
 			nextSortAfterDelete,
-			firstRowIsHeader ? Math.min(headerFieldCount, nextColumns.length) : 0,
+			firstRowIsHeader ? (deletedIdx < headerFieldCount ? headerFieldCount - 1 : headerFieldCount) : 0,
 			triggerSave,
 		);
 		setContextMenu(null);
@@ -1379,48 +1529,71 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		// F08: await the write and verify cells are unchanged before clearing.
 		if (selectionRange) {
 			const range = selectionRange;
-			const snapshot: string[] = [];
+			const rangeSnapshot: { rowId: string; colKey: string; value: string }[] = [];
 			for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+				const snapRow = sortedRows[r];
+				if (!snapRow) continue;
+				const snapRowId = getRowId(snapRow);
 				for (let c = range.start.idx; c <= range.end.idx; c++) {
-					snapshot.push(sortedRows[r]?.[`col${c}`] ?? "");
+					rangeSnapshot.push({ rowId: snapRowId, colKey: `col${c}`, value: snapRow[`col${c}`] ?? "" });
 				}
 			}
 			const tsv = extractRangeAsTSV(sortedRows, range);
+			const ctxSession = docSessionRef.current;
 			setContextMenu(null);
 			void (async () => {
 				let result: unknown;
 				try {
 					result = (await writeClipboard(tsv)) as unknown;
 				} catch {
+					if (disposedRef.current) return;
 					reportClipboardFailure("Cut failed: clipboard write threw.", tsv);
 					return;
 				}
 				if (!isClipboardWriteOk(result)) {
+					if (disposedRef.current) return;
 					reportClipboardFailure("Cut failed: clipboard write was rejected.", tsv);
 					return;
 				}
+				if (disposedRef.current) return;
+				if (ctxSession !== docSessionRef.current) return;
 				const latest = stateRef.current;
-				let i = 0;
-				for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
-					for (let c = range.start.idx; c <= range.end.idx; c++, i++) {
-						if ((latest.sortedRows[r]?.[`col${c}`] ?? "") !== snapshot[i]) return;
-					}
+				const rowById = new Map<string, Row>();
+				latest.rows.forEach((row) => {
+					rowById.set(getRowId(row), row);
+				});
+				for (const entry of rangeSnapshot) {
+					const current = rowById.get(entry.rowId);
+					if (!current) return;
+					if ((current[entry.colKey] ?? "") !== entry.value) return;
 				}
 				const idToSource = new Map<string, number>();
 				latest.rows.forEach((row, index) => {
 					idToSource.set(getRowId(row), index);
 				});
 				const nextRows = [...latest.rows];
-				for (let visibleRowIdx = range.start.rowIdx; visibleRowIdx <= range.end.rowIdx; visibleRowIdx++) {
-					const visibleRow = latest.sortedRows[visibleRowIdx];
-					const sourceIndex = visibleRow ? (idToSource.get(getRowId(visibleRow)) ?? -1) : -1;
+				const touchedRowIds = new Set<string>();
+				const clearedKeys = new Set<string>();
+				for (const entry of rangeSnapshot) {
+					const dedupe = `${entry.rowId}:${entry.colKey}`;
+					if (clearedKeys.has(dedupe)) continue;
+					clearedKeys.add(dedupe);
+					const sourceIndex = idToSource.get(entry.rowId) ?? -1;
 					if (sourceIndex === -1) continue;
 					const nextRow = { ...nextRows[sourceIndex]! };
-					for (let colIdx = range.start.idx; colIdx <= range.end.idx; colIdx++) {
-						nextRow[`col${colIdx}`] = "";
-					}
-					nextRow[ROW_FIELD_COUNT_KEY] = String(Math.max(getRowFieldCount(nextRow), range.end.idx + 1));
+					nextRow[entry.colKey] = "";
 					nextRows[sourceIndex] = nextRow;
+					touchedRowIds.add(entry.rowId);
+				}
+				for (const rowId of touchedRowIds) {
+					const sourceIndex = idToSource.get(rowId) ?? -1;
+					if (sourceIndex === -1) continue;
+					nextRows[sourceIndex] = {
+						...nextRows[sourceIndex]!,
+						[ROW_FIELD_COUNT_KEY]: String(
+							Math.max(getRowFieldCount(nextRows[sourceIndex]!), range.end.idx + 1),
+						),
+					};
 				}
 				commitLatest(nextRows, latest.columns, latest.sortColumns, latest.headerFieldCount);
 			})();
@@ -1428,27 +1601,34 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		}
 
 		const singlePos: Position = { idx: pos.colIdx, rowIdx: pos.rowIdx };
+		const singleRow = sortedRows[pos.rowIdx];
+		const singleRowId = singleRow ? getRowId(singleRow) : "";
 		const snapshotValue = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
 		const singleTsv = extractRangeAsTSV(sortedRows, { start: singlePos, end: singlePos });
 		const colKey = `col${pos.colIdx}`;
+		const ctxSingleSession = docSessionRef.current;
 		setContextMenu(null);
 		void (async () => {
 			let result: unknown;
 			try {
 				result = (await writeClipboard(singleTsv)) as unknown;
 			} catch {
+				if (disposedRef.current) return;
 				reportClipboardFailure("Cut failed: clipboard write threw.", singleTsv);
 				return;
 			}
 			if (!isClipboardWriteOk(result)) {
+				if (disposedRef.current) return;
 				reportClipboardFailure("Cut failed: clipboard write was rejected.", singleTsv);
 				return;
 			}
+			if (disposedRef.current) return;
+			if (ctxSingleSession !== docSessionRef.current) return;
 			const latest = stateRef.current;
-			const visibleRow = latest.sortedRows[singlePos.rowIdx];
-			if (!visibleRow) return;
-			if ((visibleRow[colKey] ?? "") !== snapshotValue) return;
-			const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === getRowId(visibleRow));
+			const current = latest.rows.find((r) => getRowId(r) === singleRowId);
+			if (!current) return;
+			if ((current[colKey] ?? "") !== snapshotValue) return;
+			const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === singleRowId);
 			if (sourceIndex === -1) return;
 			const nextRows = [...latest.rows];
 			nextRows[sourceIndex] = {
@@ -1472,15 +1652,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		const destRow = sortedRows[pos.rowIdx];
 		const destRowId = destRow ? getRowId(destRow) : "";
 		const destColKey = columns[pos.colIdx]?.key ?? `col${pos.colIdx}`;
+		const destHeaderValue = columns[pos.colIdx]?.headerValue ?? "";
 		const destColIdx = pos.colIdx;
 		const sessionToken = docSessionRef.current;
 		void readClipboard().then((raw: unknown) => {
+			if (disposedRef.current) return;
 			if (sessionToken !== docSessionRef.current) return;
 			const text = normalizeClipboardText(raw);
 			const grid = parseTSV(text);
 			if (grid.length === 0) return;
 			if (!destRowId) return;
-			applyPasteAtLatest(destRowId, destColKey, destColIdx, grid);
+			applyPasteAtLatest(destRowId, destColKey, destHeaderValue, destColIdx, grid);
 		});
 		setContextMenu(null);
 	}, [applyPasteAtLatest, columns, contextMenu, sortedRows]);
@@ -1530,6 +1712,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const handleContainerKeyDown = useCallback(
 		(event: KeyboardEvent<HTMLDivElement>) => {
 			const target = event.target as HTMLElement;
+			if (event.key === "Escape") {
+				shiftHeldRef.current = false;
+			}
 			// F05: grid-cell events are owned by handleCellKeyDown — never double-fire here.
 			if (target?.closest?.('[data-rdg-cell], [role="gridcell"]')) {
 				return;
@@ -1560,9 +1745,16 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	);
 
 	// F15: clamp the context menu into the owner viewport (approx 200x240).
-	const menuViewport = containerRef.current?.ownerDocument?.documentElement;
-	const menuViewportW = menuViewport?.clientWidth || 1024;
-	const menuViewportH = menuViewport?.clientHeight || 768;
+	// Owner document is captured in state on mount (ref access during render is
+	// not allowed); falls back to the global document until mounted.
+	const [ownerDocEl, setOwnerDocEl] = useState<HTMLElement | null>(null);
+	const [ownerBodyEl, setOwnerBodyEl] = useState<HTMLElement | null>(null);
+	useEffect(() => {
+		setOwnerDocEl(containerRef.current?.ownerDocument?.documentElement ?? document.documentElement);
+		setOwnerBodyEl(containerRef.current?.ownerDocument?.body ?? document.body);
+	}, []);
+	const menuViewportW = ownerDocEl?.clientWidth || 1024;
+	const menuViewportH = ownerDocEl?.clientHeight || 768;
 	const menuX = contextMenu ? Math.max(0, Math.min(contextMenu.x, menuViewportW - 200)) : 0;
 	const menuY = contextMenu ? Math.max(0, Math.min(contextMenu.y, menuViewportH - 240)) : 0;
 
@@ -1620,6 +1812,55 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					</button>
 				</div>
 			)}
+			{!diagnosticsDismissed && csvDiagnostics.length > 0 && (
+				<div className="csv-diagnostics-warning" role="alert">
+					<span>
+						Found {csvDiagnostics.length} formatting {csvDiagnostics.length === 1 ? "issue" : "issues"} in this file.
+						{csvDiagnostics.slice(0, 3).map((d, i) => (
+							<span key={i}>
+								{" "}
+								Record {d.record}, field {d.field}: {d.message};
+							</span>
+						))}
+					</span>
+					<button type="button" onClick={() => setDiagnosticsDismissed(true)}>
+						Dismiss
+					</button>
+				</div>
+			)}
+			{saveError !== null && saveError !== undefined && (
+				<div className="csv-save-error" role="alert">
+					<span>Save failed{saveError instanceof Error && saveError.message ? `: ${saveError.message}` : ""}</span>
+					<button type="button" onClick={handleRetrySave}>
+						Retry
+					</button>
+					<button type="button" onClick={() => onDismissNotices?.()}>
+						Dismiss
+					</button>
+				</div>
+			)}
+			{conflictDiskContent !== null && conflictDiskContent !== undefined && (
+				<div className="csv-conflict-notice" role="alert">
+					<span>The file changed on disk. Choose how to resolve the conflict.</span>
+					<button type="button" onClick={() => onResolveConflict?.("reload")}>
+						Reload
+					</button>
+					<button type="button" onClick={() => onResolveConflict?.("overwrite")}>
+						Overwrite
+					</button>
+					<button type="button" onClick={() => onResolveConflict?.("keep")}>
+						Keep
+					</button>
+				</div>
+			)}
+			{recoveryNotice !== null && recoveryNotice !== undefined && (
+				<div className="csv-recovery-notice" role="alert">
+					<span>{recoveryNotice}</span>
+					<button type="button" onClick={() => onDismissNotices?.()}>
+						Dismiss
+					</button>
+				</div>
+			)}
 			<div className="csv-editor-grid">
 				<DataGrid
 					ref={gridRef}
@@ -1666,7 +1907,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 						<button type="button" role="menuitem" onClick={contextMenuCut}>Cut</button>
 						<button type="button" role="menuitem" onClick={contextMenuPaste}>Paste</button>
 					</div>,
-					getOwnerBody(),
+					(ownerBodyEl ?? document.body),
 				)}
 			{headerEditor &&
 				createPortal(
@@ -1708,7 +1949,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 							</form>
 						</div>
 					</div>,
-					getOwnerBody(),
+					(ownerBodyEl ?? document.body),
 				)}
 		</div>
 	);

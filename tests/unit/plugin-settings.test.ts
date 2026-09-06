@@ -58,8 +58,8 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		const plugin = makePlugin(null);
 		await plugin.loadSettings();
 		const view = makeView(plugin);
-		const apply = vi.fn().mockResolvedValue(undefined);
-		(view as unknown as { applyPresentationSettings: () => Promise<void> }).applyPresentationSettings = apply;
+		const apply = vi.fn().mockResolvedValue(true);
+		(view as unknown as { applyPresentationSettings: () => Promise<boolean> }).applyPresentationSettings = apply;
 		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
 		plugin.app.workspace.getLeavesOfType = () => [{ view }];
 
@@ -70,10 +70,12 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		expect(refreshSpy).not.toHaveBeenCalled();
 	});
 
-	it("saveSettings falls back to refresh when the hook is absent", async () => {
+	it("saveSettings falls back to refresh when the hook reports not-applied", async () => {
 		const plugin = makePlugin(null);
 		await plugin.loadSettings();
 		const view = makeView(plugin);
+		(view as unknown as { applyPresentationSettings: () => Promise<boolean> }).applyPresentationSettings =
+			vi.fn().mockResolvedValue(false);
 		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
 		plugin.app.workspace.getLeavesOfType = () => [{ view }];
 
@@ -83,12 +85,26 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		expect(refreshSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it("saveSettings logs but does not throw when the hook rejects", async () => {
+	it("saveSettings falls back to refresh when the hook is absent", async () => {
 		const plugin = makePlugin(null);
 		await plugin.loadSettings();
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
 		const view = makeView(plugin);
-		(view as unknown as { applyPresentationSettings: () => Promise<void> }).applyPresentationSettings =
+		// Simulate a view that predates the hook: feature-detect must fail.
+		(view as unknown as { applyPresentationSettings?: unknown }).applyPresentationSettings = undefined;
+		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		await plugin.saveSettings();
+
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("saveSettings falls back to refresh when the hook rejects", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const view = makeView(plugin);
+		(view as unknown as { applyPresentationSettings: () => Promise<boolean> }).applyPresentationSettings =
 			vi.fn().mockRejectedValue(new Error("hook failed"));
 		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
 		plugin.app.workspace.getLeavesOfType = () => [{ view }];
@@ -96,11 +112,7 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
 		await expect(plugin.saveSettings()).resolves.toBeUndefined();
 
-		expect(consoleSpy).toHaveBeenCalledWith(
-			"CSV Editor could not apply presentation settings",
-			expect.any(Error),
-		);
-		expect(refreshSpy).not.toHaveBeenCalled();
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it("onload wires the view, extension, and settings tab", async () => {

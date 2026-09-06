@@ -90,6 +90,20 @@ export class SaveCoordinator {
 		this.timer = undefined;
 	}
 
+	/**
+	 * Drop any pending snapshot and debounce timer without saving, and report
+	 * clean. Used when local edits are discarded (conflict reload, recovery
+	 * overwrite) so a later unmount-cleanup flush cannot resurrect them.
+	 */
+	discardPending(): void {
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		if (this.pending !== null) {
+			this.pending = null;
+			this.onDirtyChange?.(false);
+		}
+	}
+
 	isDirty(): boolean {
 		return this.pending !== null;
 	}
@@ -102,6 +116,7 @@ export class SaveCoordinator {
 	 */
 	private kick(): void {
 		if (this.inFlight !== null) return;
+		/* istanbul ignore next: every kick() call site (debounce timer after schedule(), the guarded drain() loop, re-kick after success) only runs with a snapshot pending. */
 		if (this.pending === null) return;
 
 		const text = this.pending;

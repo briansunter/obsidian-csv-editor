@@ -4,11 +4,13 @@ import { CSVEditorSettingTab, DEFAULT_SETTINGS, sanitizeSettings, type CSVEditor
 
 /**
  * Optional lightweight hook a view may expose to apply presentation-only
- * settings (e.g. column resizing) without re-reading the file. Views that
- * predate the hook simply don't declare it and get a full refresh instead.
+ * settings (e.g. column resizing) without re-reading the file. Resolves true
+ * when the settings were applied live; false (or a rejection) means the
+ * caller must fall back to a full refresh. Views that predate the hook
+ * simply don't declare it and get a full refresh instead.
  */
 interface ViewWithPresentationSettings {
-	applyPresentationSettings?: () => void | Promise<unknown>;
+	applyPresentationSettings?: () => boolean | Promise<boolean>;
 }
 
 export default class CSVEditorPlugin extends Plugin {
@@ -55,12 +57,15 @@ export default class CSVEditorPlugin extends Plugin {
 				if (presentationOnly) {
 					const candidate = view as unknown as ViewWithPresentationSettings;
 					if (typeof candidate.applyPresentationSettings === "function") {
+						let applied = false;
 						try {
-							await candidate.applyPresentationSettings();
-						} catch (error: unknown) {
-							console.error("CSV Editor could not apply presentation settings", error);
+							applied = await candidate.applyPresentationSettings();
+						} catch {
+							applied = false;
 						}
-						continue;
+						if (applied) continue;
+						// Not applied live (or the hook failed) — fall through
+						// to a full refresh below.
 					}
 				}
 				void view.refresh().catch((error: unknown) => {

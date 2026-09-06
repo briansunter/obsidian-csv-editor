@@ -240,8 +240,10 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 
 // Preserved legacy entry point (F12): same signature/behavior as before,
 // diagnostics-collecting implementation lives in parseCSVMatrixWithDiagnostics.
+// Unreferenced: parseCSV() routes through parseCSVWithDiagnostics instead.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 function parseCSVMatrix(raw: string, delimiter: string): string[][] {
+	/* istanbul ignore next: legacy shim with no callers; kept for API history. */
 	return parseCSVMatrixWithDiagnostics(raw, delimiter).matrix;
 }
 
