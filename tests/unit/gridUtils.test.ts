@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createRow, ROW_ID_KEY } from "../../src/clipboardUtils";
+import { createRow, getRowFieldCount, ROW_ID_KEY } from "../../src/clipboardUtils";
 import {
 	getCellPositionFromElement,
 	getMaxRowLength,
@@ -7,6 +7,7 @@ import {
 	objectsToRows,
 	objectsToRowsWithFieldCounts,
 	rebuildRow,
+	remapSortKeys,
 } from "../../src/gridUtils";
 
 describe("getMaxRowLength", () => {
@@ -175,11 +176,11 @@ describe("getCellPositionFromElement", () => {
 		row.appendChild(cell);
 		document.body.appendChild(row);
 
-		expect(getCellPositionFromElement(cell)).toEqual({ idx: 1, rowIdx: 2 });
+		expect(getCellPositionFromElement(cell)).toEqual({ idx: 1, rowIdx: 1 });
 		document.body.removeChild(row);
 	});
 
-	it("returns position for a columnheader", () => {
+	it("returns null for a columnheader (header clicks are not data cells)", () => {
 		const row = document.createElement("div");
 		row.setAttribute("aria-rowindex", "1");
 		const cell = document.createElement("div");
@@ -188,7 +189,20 @@ describe("getCellPositionFromElement", () => {
 		row.appendChild(cell);
 		document.body.appendChild(row);
 
-		expect(getCellPositionFromElement(cell)).toEqual({ idx: 0, rowIdx: 0 });
+		expect(getCellPositionFromElement(cell)).toBeNull();
+		document.body.removeChild(row);
+	});
+
+	it("returns null for a gridcell in the header row (aria-rowindex 1)", () => {
+		const row = document.createElement("div");
+		row.setAttribute("aria-rowindex", "1");
+		const cell = document.createElement("div");
+		cell.setAttribute("role", "gridcell");
+		cell.setAttribute("aria-colindex", "2");
+		row.appendChild(cell);
+		document.body.appendChild(row);
+
+		expect(getCellPositionFromElement(cell)).toBeNull();
 		document.body.removeChild(row);
 	});
 
@@ -203,7 +217,7 @@ describe("getCellPositionFromElement", () => {
 		row.appendChild(cell);
 		document.body.appendChild(row);
 
-		expect(getCellPositionFromElement(inner)).toEqual({ idx: 2, rowIdx: 1 });
+		expect(getCellPositionFromElement(inner)).toEqual({ idx: 2, rowIdx: 0 });
 		document.body.removeChild(row);
 	});
 
@@ -217,5 +231,75 @@ describe("getCellPositionFromElement", () => {
 		document.body.appendChild(row);
 		expect(getCellPositionFromElement(cell)).toBeNull();
 		document.body.removeChild(row);
+	});
+
+	it("returns null when indices are out of data bounds", () => {
+		const row = document.createElement("div");
+		row.setAttribute("aria-rowindex", "0");
+		const cell = document.createElement("div");
+		cell.setAttribute("role", "gridcell");
+		cell.setAttribute("aria-colindex", "0");
+		row.appendChild(cell);
+		document.body.appendChild(row);
+		expect(getCellPositionFromElement(cell)).toBeNull();
+		document.body.removeChild(row);
+	});
+});
+
+describe("rebuildRow field-count preservation", () => {
+	it("preserves a narrower declared field count instead of forcing colCount", () => {
+		const original = createRow(["a", "b"]);
+		const rebuilt = rebuildRow(original, 4, (i) => original[`col${i}`] ?? "");
+		expect(getRowFieldCount(rebuilt)).toBe(2);
+		expect(rebuilt.col2).toBe("");
+		expect(rebuilt.col3).toBe("");
+	});
+
+	it("uses opts.fieldCount for an explicit expand", () => {
+		const original = createRow(["a", "b"]);
+		const rebuilt = rebuildRow(original, 4, (i) => original[`col${i}`] ?? "", { fieldCount: 4 });
+		expect(getRowFieldCount(rebuilt)).toBe(4);
+	});
+
+	it("clamps preserved counts to colCount", () => {
+		const original = createRow(["a", "b", "c"]);
+		const rebuilt = rebuildRow(original, 2, (i) => original[`col${i}`] ?? "");
+		expect(getRowFieldCount(rebuilt)).toBe(2);
+	});
+});
+
+describe("remapSortKeys", () => {
+	it("shifts keys at/after an insert index up by one", () => {
+		expect(
+			remapSortKeys(
+				[{ columnKey: "col1", direction: "ASC" }, { columnKey: "col0", direction: "DESC" }],
+				{ type: "insert", index: 1 },
+			),
+		).toEqual([
+			{ columnKey: "col2", direction: "ASC" },
+			{ columnKey: "col0", direction: "DESC" },
+		]);
+	});
+
+	it("drops the sort on a deleted column and shifts later keys down", () => {
+		expect(
+			remapSortKeys(
+				[
+					{ columnKey: "col0", direction: "ASC" },
+					{ columnKey: "col1", direction: "DESC" },
+					{ columnKey: "col2", direction: "ASC" },
+				],
+				{ type: "delete", index: 1 },
+			),
+		).toEqual([
+			{ columnKey: "col0", direction: "ASC" },
+			{ columnKey: "col1", direction: "ASC" },
+		]);
+	});
+
+	it("passes non-colN keys through untouched", () => {
+		expect(remapSortKeys([{ columnKey: "name", direction: "ASC" }], { type: "insert", index: 0 })).toEqual([
+			{ columnKey: "name", direction: "ASC" },
+		]);
 	});
 });

@@ -81,6 +81,46 @@ function makeColumn(index: number, headerValue = "", resizable = true): CSVColum
 		sortable: true,
 	};
 }
+
+/** Remap sort keys across a column insert/delete (local to this file; do not move to gridUtils). */
+function remapSort(
+	sortColumns: SortColumn[],
+	edit: { type: "insert"; index: number } | { type: "delete"; index: number },
+): SortColumn[] {
+	const out: SortColumn[] = [];
+	for (const sort of sortColumns) {
+		const match = /^col(\d+)$/.exec(sort.columnKey);
+		if (!match) {
+			out.push(sort);
+			continue;
+		}
+		const idx = parseInt(match[1]!, 10);
+		if (edit.type === "insert") {
+			out.push(idx >= edit.index ? { ...sort, columnKey: `col${idx + 1}` } : sort);
+		} else {
+			if (idx === edit.index) continue;
+			out.push(idx > edit.index ? { ...sort, columnKey: `col${idx - 1}` } : sort);
+		}
+	}
+	return out;
+}
+
+/** Normalize readClipboard() shapes: legacy string or { text } object. */
+function normalizeClipboardText(value: unknown): string {
+	if (typeof value === "string") return value;
+	if (value && typeof value === "object" && typeof (value as { text?: unknown }).text === "string") {
+		return (value as { text: string }).text;
+	}
+	return "";
+}
+
+/** Normalize writeClipboard() result: void (ok) or { ok: false } (failure). */
+function isClipboardWriteOk(result: unknown): boolean {
+	if (result && typeof result === "object" && "ok" in result) {
+		return (result as { ok?: unknown }).ok !== false;
+	}
+	return true;
+}
 export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange }: CSVEditorAppProps) {
 	const parsedCSV = useMemo(() => parseCSV(initialData, delimiter, { firstRowIsHeader }), [delimiter, initialData, firstRowIsHeader]);
 	// Preserve the original file's encoding and line-structure metadata on save.
@@ -121,6 +161,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const [headerFieldCount, setHeaderFieldCount] = useState<number>(() => (firstRowIsHeader ? parsedCSV.headers.length : 0));
 
 	const gridRef = useRef<DataGridHandle>(null);
+	const containerRef = useRef<HTMLDivElement | null>(null);
 	const currentCellPosition = useRef<Position>({ idx: 0, rowIdx: 0 });
 	// Stable anchor for shift+click / shift+arrow selection (set on plain click only).
 	const selectionAnchor = useRef<Position | null>(null);
@@ -131,6 +172,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const dragStart = useRef<Position | null>(null);
 	// Undo/redo history: mutable ref so pushes don't trigger re-renders.
 	const historyRef = useRef<HistoryState>(createHistory());
+	// F04: document session token captured before async clipboard reads; bumped on mount.
+	const docSessionRef = useRef(0);
+	// F04: latest-state mirror for use inside async clipboard continuations.
+	const stateRef = useRef({ rows: [] as Row[], columns: [] as CSVColumn[], headerFieldCount: 0, sortColumns: [] as SortColumn[], sortedRows: [] as Row[], columnWidths: new Map() as ColumnWidths });
+	// F08: last failed cut for retry.
+	const pendingCutRef = useRef<null | { tsv: string }>(null);
+	const [clipboardError, setClipboardError] = useState<string | null>(null);
 
 	const clearRangeSelection = useCallback(() => {
 		selectionAnchor.current = null;
@@ -179,6 +227,24 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		return indexById;
 	}, [rows]);
 
+	// F04: mirror latest state each render for async paste/cut continuations.
+	stateRef.current = { rows, columns, headerFieldCount, sortColumns, sortedRows, columnWidths };
+
+	const getOwnerDoc = useCallback(
+		(): Document => containerRef.current?.ownerDocument ?? document,
+		[],
+	);
+
+	const getOwnerBody = useCallback(
+		(): HTMLElement => containerRef.current?.ownerDocument?.body ?? document.body,
+		[],
+	);
+
+	// F04: bump the document session on mount so stale async pastes can abort.
+	useEffect(() => {
+		docSessionRef.current += 1;
+	}, []);
+
 	const renderedColumns = useMemo(
 		() =>
 			columns.map((column, columnIndex) => ({
@@ -211,7 +277,11 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const saveNow = useCallback(
 		async (targetRows: Row[] = rows, targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
 			const csvText = buildCsvText(targetRows, targetColumns, targetHeaderFC);
-			await coordinator.saveNow(csvText);
+			try {
+				await coordinator.saveNow(csvText);
+			} catch {
+				// Already logged by SaveCoordinator; rejection signals dirty-not-saved.
+			}
 		},
 		[buildCsvText, columns, coordinator, headerFieldCount, rows],
 	);
@@ -294,89 +364,6 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		[getSourceRowIndex, rows],
 	);
 
-	const clearSelectedRange = useCallback(
-		(range: SelectionRange): Row[] => {
-			const nextRows = [...rows];
-
-			for (let visibleRowIdx = range.start.rowIdx; visibleRowIdx <= range.end.rowIdx; visibleRowIdx++) {
-				const sourceIndex = getSourceRowIndex(visibleRowIdx);
-				if (sourceIndex === -1) continue;
-
-				const nextRow = { ...nextRows[sourceIndex]! };
-				for (let colIdx = range.start.idx; colIdx <= range.end.idx; colIdx++) {
-					nextRow[`col${colIdx}`] = "";
-				}
-				nextRow[ROW_FIELD_COUNT_KEY] = String(Math.max(getRowFieldCount(nextRow), range.end.idx + 1));
-				nextRows[sourceIndex] = nextRow;
-			}
-
-			return nextRows;
-		},
-		[getSourceRowIndex, rows],
-	);
-
-	const pasteGridIntoRows = useCallback(
-		(startVisibleRow: number, startCol: number, grid: string[][]): { rows: Row[]; columns: CSVColumn[]; headerFieldCount: number } => {
-			// Determine the maximum column index needed by this paste.
-			let maxColNeeded = columns.length;
-			for (const pasteRow of grid) {
-				const needed = startCol + pasteRow.length;
-				if (needed > maxColNeeded) maxColNeeded = needed;
-			}
-			const expandsColumns = maxColNeeded > columns.length;
-
-			// Expand columns if required.
-			let nextColumns = columns;
-			if (expandsColumns) {
-				nextColumns = [
-					...columns,
-					...Array.from({ length: maxColNeeded - columns.length }, (_, i) =>
-						makeCol(columns.length + i, ""),
-					),
-				];
-			}
-
-			// When columns expand, rebuild every existing row to the new width (its field
-			// count becomes maxColNeeded, matching the existing grid contract). Otherwise
-			// keep existing rows — and their per-row field counts — untouched.
-			const nextRows: Row[] = expandsColumns
-				? rows.map((row) => rebuildRow(row, maxColNeeded, (i) => row[`col${i}`] ?? ""))
-				: [...rows];
-
-			for (let rowOffset = 0; rowOffset < grid.length; rowOffset++) {
-				const visibleRowIdx = startVisibleRow + rowOffset;
-				// When columns expanded, the source-index lookup still works against the original rows
-				// length, but nextRows now contains expanded versions at the same indices.
-				const sourceIndex = getSourceRowIndex(visibleRowIdx);
-				const pasteRow = grid[rowOffset]!;
-				const pasteWidth = startCol + pasteRow.length;
-				let targetRow: Row;
-
-				if (sourceIndex === -1) {
-					targetRow = makeEmptyRow(nextColumns.length);
-					nextRows.push(targetRow);
-				} else {
-					targetRow = { ...nextRows[sourceIndex]! };
-					nextRows[sourceIndex] = targetRow;
-				}
-
-				for (let colOffset = 0; colOffset < pasteRow.length; colOffset++) {
-					const targetCol = startCol + colOffset;
-					targetRow[`col${targetCol}`] = pasteRow[colOffset] ?? "";
-				}
-				// Extend this row's serializable field count to cover the pasted cells.
-				targetRow[ROW_FIELD_COUNT_KEY] = String(Math.max(getRowFieldCount(targetRow), pasteWidth));
-			}
-
-			return {
-				rows: nextRows,
-				columns: nextColumns,
-				headerFieldCount: expandsColumns && firstRowIsHeader ? maxColNeeded : headerFieldCount,
-			};
-		},
-		[columns, firstRowIsHeader, getSourceRowIndex, headerFieldCount, makeCol, rows],
-	);
-
 	const appendRow = useCallback(() => {
 		const creatingFirstColumn = columns.length === 0;
 		const nextColumns = columns.length > 0 ? columns : [makeCol(0)];
@@ -438,12 +425,34 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					: column,
 			);
 
+			const renamedIdx = headerEditor.colIdx;
 			// Editing a header cell beyond the current header width widens the header line.
 			applyGridState(rows, nextColumns, false, Math.max(headerFieldCount, headerEditor.colIdx + 1));
 			setHeaderEditor(null);
+			// F15: focus returns to the header cell.
+			requestAnimationFrame(() => {
+				try {
+					gridRef.current?.selectCell({ idx: renamedIdx, rowIdx: 0 }, { shouldFocusCell: true });
+				} catch {
+					// best-effort
+				}
+			});
 		},
 		[applyGridState, columns, headerEditor, headerFieldCount, rows],
 	);
+
+	const cancelHeaderRename = useCallback(() => {
+		const colIdx = headerEditor?.colIdx ?? 0;
+		setHeaderEditor(null);
+		// F15: focus returns to the header cell.
+		requestAnimationFrame(() => {
+			try {
+				gridRef.current?.selectCell({ idx: colIdx, rowIdx: 0 }, { shouldFocusCell: true });
+			} catch {
+				// best-effort
+			}
+		});
+	}, [headerEditor]);
 
 	// Register the flush function with the parent (e.g. csvView) so it can await pending
 	// saves before unmounting. Also install a fire-and-forget fallback on unmount.
@@ -453,7 +462,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		return () => {
 			// Fire-and-forget fallback flush on unmount (best-effort, async cannot be awaited here).
 			// The awaited path is csvView's onUnloadFile, which calls the registered flush.
-			void coordinator.flush();
+			// Swallow rejection here — failure is already logged and dirty state retained.
+			coordinator.flush().catch(() => {});
 		};
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
@@ -461,19 +471,43 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	useEffect(() => {
 		if (!contextMenu) return;
 
+		const ownerDoc = getOwnerDoc();
 		const handleClick = () => setContextMenu(null);
-		document.addEventListener("click", handleClick);
-		return () => document.removeEventListener("click", handleClick);
-	}, [contextMenu]);
+		const handleKey = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				setContextMenu(null);
+				try {
+					gridRef.current?.selectCell(
+						{ idx: contextMenu.colIdx, rowIdx: contextMenu.rowIdx },
+						{ shouldFocusCell: true },
+					);
+				} catch {
+					// best-effort focus restore
+				}
+			}
+		};
+		ownerDoc.addEventListener("click", handleClick);
+		ownerDoc.addEventListener("keydown", handleKey);
+		return () => {
+			ownerDoc.removeEventListener("click", handleClick);
+			ownerDoc.removeEventListener("keydown", handleKey);
+		};
+	}, [contextMenu, getOwnerDoc]);
 
 	useEffect(() => {
 		const gridEl = gridRef.current?.element;
 		if (!gridEl) return;
 
+		const ownerDoc = getOwnerDoc();
 		const handlePointerMove = (event: PointerEvent) => {
 			if (!isDragging.current || !dragStart.current) return;
 
-			const target = document.elementFromPoint(event.clientX, event.clientY);
+			// F06: ignore header drags — only body cells extend a range selection.
+			const targetEl = event.target as HTMLElement | null;
+			if (targetEl?.closest?.('[role="columnheader"]')) return;
+
+			const target = ownerDoc.elementFromPoint(event.clientX, event.clientY);
 			if (!target) return;
 
 			const position = getCellPositionFromElement(target);
@@ -487,12 +521,34 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		};
 
 		gridEl.addEventListener("pointermove", handlePointerMove);
-		document.addEventListener("pointerup", handlePointerUp);
+		ownerDoc.addEventListener("pointerup", handlePointerUp);
 		return () => {
 			gridEl.removeEventListener("pointermove", handlePointerMove);
-			document.removeEventListener("pointerup", handlePointerUp);
+			ownerDoc.removeEventListener("pointerup", handlePointerUp);
 		};
-	}, [renderedColumns]);
+	}, [renderedColumns, getOwnerDoc]);
+
+	// F15: header modal Escape cancels + focus restore is handled on close.
+	useEffect(() => {
+		if (!headerEditor) return;
+		const ownerDoc = getOwnerDoc();
+		const handleKey = (event: globalThis.KeyboardEvent) => {
+			if (event.key === "Escape") {
+				event.preventDefault();
+				const colIdx = headerEditor.colIdx;
+				setHeaderEditor(null);
+				requestAnimationFrame(() => {
+					try {
+						gridRef.current?.selectCell({ idx: colIdx, rowIdx: 0 }, { shouldFocusCell: true });
+					} catch {
+						// best-effort
+					}
+				});
+			}
+		};
+		ownerDoc.addEventListener("keydown", handleKey);
+		return () => ownerDoc.removeEventListener("keydown", handleKey);
+	}, [headerEditor, getOwnerDoc]);
 
 	const handleRowsChange = useCallback(
 		(nextVisibleRows: Row[], data: RowsChangeData<Row>) => {
@@ -536,10 +592,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	);
 
 	const handleSelectedCellChange = useCallback((args: CellSelectArgs<Row>) => {
-		currentCellPosition.current = {
+		// F10: plain navigation resets the selection anchor/focus and clears any range.
+		// Shift+arrow and shift+click manage selectionAnchor/Focus themselves and do not
+		// route through selectCell, so reaching here means plain navigation.
+		const newPos: Position = {
 			idx: args.column.idx,
 			rowIdx: args.rowIdx,
 		};
+		currentCellPosition.current = newPos;
+		selectionAnchor.current = newPos;
+		selectionFocus.current = newPos;
+		setSelectionRange(null);
 		setHasCellSelected(true);
 	}, []);
 
@@ -626,6 +689,149 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		historyRef.current = result.next;
 		restoreSnapshot(result.snapshot);
 	}, [captureSnapshot, columns, restoreSnapshot, rows, sortColumns]);
+
+	/**
+	 * F04: commit using the LATEST state as the undo base (for async continuations).
+	 * Synchronous handlers keep using commit()/applyGridState; async paste/cut must use
+	 * this so the undo snapshot reflects edits that landed while the clipboard promise
+	 * was in flight.
+	 */
+	const commitLatest = useCallback(
+		(nextRows: Row[], nextColumns: CSVColumn[], nextSortColumns: SortColumn[], nextHeaderFC: number) => {
+			const prev = stateRef.current;
+			historyRef.current = pushSnapshot(historyRef.current, {
+				rows: prev.rows,
+				columns: prev.columns.map((c) => ({ key: c.key, name: c.name, headerValue: c.headerValue })),
+				sortColumns: prev.sortColumns,
+				columnWidths: prev.columnWidths,
+				headerFieldCount: prev.headerFieldCount,
+			});
+			if (nextColumns !== prev.columns) {
+				setColumns(nextColumns);
+			}
+			setRows(nextRows);
+			if (nextSortColumns !== prev.sortColumns) {
+				setSortColumns(nextSortColumns);
+			}
+			if (nextHeaderFC !== prev.headerFieldCount) {
+				setHeaderFieldCount(nextHeaderFC);
+			}
+			triggerSave(nextRows, nextColumns, nextHeaderFC);
+		},
+		[triggerSave],
+	);
+
+	/** F05: stop a cell-level undo/redo from bubbling to the container handler. */
+	const swallowCellUndoRedo = useCallback((event: CellKeyboardEvent) => {
+		event.preventGridDefault();
+		(event as unknown as { preventDefault?: () => void }).preventDefault?.();
+		(event as unknown as { stopPropagation?: () => void }).stopPropagation?.();
+		const nativeEvent = (event as unknown as { nativeEvent?: Event }).nativeEvent;
+		nativeEvent?.preventDefault?.();
+		// Event.stopPropagation exists on native events; guard for test doubles.
+		(nativeEvent as unknown as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
+	}, []);
+
+	/**
+	 * F04: apply a parsed TSV grid at the latest position for a captured destination.
+	 * Returns false when the destination row/column vanished (paste aborted).
+	 */
+	const applyPasteAtLatest = useCallback(
+		(destRowId: string, destColKey: string, destColIdxFallback: number, grid: string[][]): boolean => {
+			const latest = stateRef.current;
+			const latestSorted = latest.sortedRows;
+			const visibleIdx = latestSorted.findIndex((r) => getRowId(r) === destRowId);
+			if (visibleIdx === -1) return false;
+
+			let startCol = latest.columns.findIndex((c) => c.key === destColKey);
+			if (startCol === -1) {
+				startCol = Math.min(Math.max(destColIdxFallback, 0), latest.columns.length);
+			}
+
+			let maxColNeeded = latest.columns.length;
+			for (const pasteRow of grid) {
+				const needed = startCol + pasteRow.length;
+				if (needed > maxColNeeded) maxColNeeded = needed;
+			}
+			const expandsColumns = maxColNeeded > latest.columns.length;
+
+			let nextColumns = latest.columns;
+			if (expandsColumns) {
+				nextColumns = [
+					...latest.columns,
+					...Array.from({ length: maxColNeeded - latest.columns.length }, (_, i) =>
+						makeColumn(latest.columns.length + i, "", allowColumnResize),
+					),
+				];
+			}
+
+			const idToSource = new Map<string, number>();
+			latest.rows.forEach((row, index) => {
+				idToSource.set(getRowId(row), index);
+			});
+
+			const nextRows: Row[] = expandsColumns
+				? latest.rows.map((row) => rebuildRow(row, maxColNeeded, (i) => row[`col${i}`] ?? ""))
+				: [...latest.rows];
+
+			for (let rowOffset = 0; rowOffset < grid.length; rowOffset++) {
+				const targetVisibleIdx = visibleIdx + rowOffset;
+				const visibleRow = latestSorted[targetVisibleIdx];
+				const sourceIndex = visibleRow ? (idToSource.get(getRowId(visibleRow)) ?? -1) : -1;
+				const pasteRow = grid[rowOffset]!;
+				const pasteWidth = startCol + pasteRow.length;
+				let targetRow: Row;
+
+				if (sourceIndex === -1) {
+					targetRow = makeEmptyRow(nextColumns.length);
+					nextRows.push(targetRow);
+				} else {
+					targetRow = { ...nextRows[sourceIndex]! };
+					nextRows[sourceIndex] = targetRow;
+				}
+
+				for (let colOffset = 0; colOffset < pasteRow.length; colOffset++) {
+					const targetCol = startCol + colOffset;
+					targetRow[`col${targetCol}`] = pasteRow[colOffset] ?? "";
+				}
+				targetRow[ROW_FIELD_COUNT_KEY] = String(Math.max(getRowFieldCount(targetRow), pasteWidth));
+			}
+
+			const nextHeaderFC =
+				expandsColumns && firstRowIsHeader ? maxColNeeded : latest.headerFieldCount;
+			commitLatest(nextRows, nextColumns, latest.sortColumns, nextHeaderFC);
+			return true;
+		},
+		[allowColumnResize, commitLatest, firstRowIsHeader],
+	);
+
+	/** F08: report a clipboard write failure without clearing any cells. */
+	const reportClipboardFailure = useCallback((message: string, tsv: string) => {
+		pendingCutRef.current = { tsv };
+		setClipboardError(message);
+		console.error(message);
+	}, []);
+
+	const retryClipboardCut = useCallback(() => {
+		const pending = pendingCutRef.current;
+		if (!pending) {
+			setClipboardError(null);
+			return;
+		}
+		void (async () => {
+			try {
+				const result = (await writeClipboard(pending.tsv)) as unknown;
+				if (!isClipboardWriteOk(result)) {
+					reportClipboardFailure("Cut failed: clipboard write was rejected.", pending.tsv);
+					return;
+				}
+				pendingCutRef.current = null;
+				setClipboardError(null);
+			} catch {
+				reportClipboardFailure("Cut failed: clipboard write threw.", pending.tsv);
+			}
+		})();
+	}, [reportClipboardFailure]);
 
 	const handleSortColumnsChange = useCallback(
 		(nextSortColumns: SortColumn[]) => {
@@ -717,7 +923,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			}
 
 			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
-				event.preventGridDefault();
+				// F05: single owner — swallow here so the container handler never double-fires.
+				swallowCellUndoRedo(event);
 				performUndo();
 				return;
 			}
@@ -726,15 +933,20 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				(event.ctrlKey || event.metaKey) &&
 				(event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey))
 			) {
-				event.preventGridDefault();
+				// F05: single owner — swallow here so the container handler never double-fires.
+				swallowCellUndoRedo(event);
 				performRedo();
 				return;
 			}
 
 			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+				event.preventGridDefault();
+				// F07: route single cells through the same TSV extractor as ranges.
 				if (selectionRange) {
-					event.preventGridDefault();
 					void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
+				} else {
+					const pos: Position = { idx: args.column.idx, rowIdx: args.rowIdx };
+					void writeClipboard(extractRangeAsTSV(sortedRows, { start: pos, end: pos }));
 				}
 				return;
 			}
@@ -742,23 +954,90 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
 				event.preventGridDefault();
 
+				// F08: await the write and verify cells are unchanged before clearing.
 				if (selectionRange) {
-					void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
-					applyGridState(clearSelectedRange(selectionRange));
+					const range = selectionRange;
+					const snapshot: string[] = [];
+					for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+						for (let c = range.start.idx; c <= range.end.idx; c++) {
+							snapshot.push(sortedRows[r]?.[`col${c}`] ?? "");
+						}
+					}
+					const tsv = extractRangeAsTSV(sortedRows, range);
+					void (async () => {
+						let result: unknown;
+						try {
+							result = (await writeClipboard(tsv)) as unknown;
+						} catch {
+							reportClipboardFailure("Cut failed: clipboard write threw.", tsv);
+							return;
+						}
+						if (!isClipboardWriteOk(result)) {
+							reportClipboardFailure("Cut failed: clipboard write was rejected.", tsv);
+							return;
+						}
+						const latest = stateRef.current.sortedRows;
+						let i = 0;
+						for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+							for (let c = range.start.idx; c <= range.end.idx; c++, i++) {
+								if ((latest[r]?.[`col${c}`] ?? "") !== snapshot[i]) return;
+							}
+						}
+						const latestState = stateRef.current;
+						const idToSource = new Map<string, number>();
+						latestState.rows.forEach((row, index) => {
+							idToSource.set(getRowId(row), index);
+						});
+						const nextRows = [...latestState.rows];
+						for (let visibleRowIdx = range.start.rowIdx; visibleRowIdx <= range.end.rowIdx; visibleRowIdx++) {
+							const visibleRow = latestState.sortedRows[visibleRowIdx];
+							const sourceIndex = visibleRow ? (idToSource.get(getRowId(visibleRow)) ?? -1) : -1;
+							if (sourceIndex === -1) continue;
+							const nextRow = { ...nextRows[sourceIndex]! };
+							for (let colIdx = range.start.idx; colIdx <= range.end.idx; colIdx++) {
+								nextRow[`col${colIdx}`] = "";
+							}
+							nextRow[ROW_FIELD_COUNT_KEY] = String(
+								Math.max(getRowFieldCount(nextRow), range.end.idx + 1),
+							);
+							nextRows[sourceIndex] = nextRow;
+						}
+						commitLatest(nextRows, latestState.columns, latestState.sortColumns, latestState.headerFieldCount);
+					})();
 					return;
 				}
 
-				const cellValue = sortedRows[args.rowIdx]?.[args.column.key] ?? "";
-				void writeClipboard(cellValue);
-
-				const nextRows = updateVisibleRow(args.rowIdx, (row) => ({
-					...row,
-					[args.column.key]: "",
-					[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(row), args.column.idx + 1)),
-				}));
-				if (nextRows) {
-					applyGridState(nextRows);
-				}
+				const pos: Position = { idx: args.column.idx, rowIdx: args.rowIdx };
+				const snapshotValue = sortedRows[pos.rowIdx]?.[args.column.key] ?? "";
+				const singleTsv = extractRangeAsTSV(sortedRows, { start: pos, end: pos });
+				void (async () => {
+					let result: unknown;
+					try {
+						result = (await writeClipboard(singleTsv)) as unknown;
+					} catch {
+						reportClipboardFailure("Cut failed: clipboard write threw.", singleTsv);
+						return;
+					}
+					if (!isClipboardWriteOk(result)) {
+						reportClipboardFailure("Cut failed: clipboard write was rejected.", singleTsv);
+						return;
+					}
+					const latest = stateRef.current;
+					const visibleRow = latest.sortedRows[pos.rowIdx];
+					if (!visibleRow) return;
+					if ((visibleRow[args.column.key] ?? "") !== snapshotValue) return;
+					const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === getRowId(visibleRow));
+					if (sourceIndex === -1) return;
+					const nextRows = [...latest.rows];
+					nextRows[sourceIndex] = {
+						...nextRows[sourceIndex]!,
+						[args.column.key]: "",
+						[ROW_FIELD_COUNT_KEY]: String(
+							Math.max(getRowFieldCount(nextRows[sourceIndex]!), args.column.idx + 1),
+						),
+					};
+					commitLatest(nextRows, latest.columns, latest.sortColumns, latest.headerFieldCount);
+				})();
 				return;
 			}
 
@@ -766,38 +1045,56 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				event.preventGridDefault();
 				event.preventDefault();
 
-				void readClipboard().then((text) => {
+				// F04: capture destination identity BEFORE the async read.
+				const destPos: Position = {
+					idx: currentCellPosition.current.idx,
+					rowIdx: currentCellPosition.current.rowIdx,
+				};
+				const destRow = sortedRows[destPos.rowIdx];
+				const destRowId = destRow ? getRowId(destRow) : "";
+				const destColKey = columns[destPos.idx]?.key ?? `col${destPos.idx}`;
+				const sessionToken = docSessionRef.current;
+				void readClipboard().then((raw: unknown) => {
+					if (sessionToken !== docSessionRef.current) return;
+					const text = normalizeClipboardText(raw);
 					const grid = parseTSV(text);
 					if (grid.length === 0) return;
-
-					const { rows: nextRows, columns: nextColumns, headerFieldCount: nextHeaderFC } = pasteGridIntoRows(
-						currentCellPosition.current.rowIdx,
-						currentCellPosition.current.idx,
-						grid,
-					);
-					applyGridState(nextRows, nextColumns, false, nextHeaderFC);
+					if (!destRowId) return;
+					applyPasteAtLatest(destRowId, destColKey, destPos.idx, grid);
 				});
 			}
 		},
-		[applyGridState, clearRangeSelection, clearSelectedRange, columns.length, pasteGridIntoRows, performRedo, performUndo, selectGridCell, selectionRange, sortedRows, updateVisibleRow],
+		[applyPasteAtLatest, clearRangeSelection, columns, commitLatest, performRedo, performUndo, reportClipboardFailure, selectGridCell, selectionRange, sortedRows, swallowCellUndoRedo],
 		);
 
 	const handleCellCopy = useCallback((args: CellCopyArgs<Row>, event: ClipboardEvent<HTMLDivElement>) => {
 		event.clipboardData?.setData("text/plain", args.row[args.column.key] ?? "");
 	}, []);
 
-	const handleCellPaste = useCallback((args: CellPasteArgs<Row>, event: ClipboardEvent<HTMLDivElement>) => {
-		const text = event.clipboardData?.getData("text/plain") ?? "";
-		if (text.includes("\n") || text.includes("\t")) {
-			return args.row;
-		}
+	const handleCellPaste = useCallback(
+		(args: CellPasteArgs<Row>, event: ClipboardEvent<HTMLDivElement>) => {
+			const text = event.clipboardData?.getData("text/plain") ?? "";
+			// F07: accept full TSV matrices instead of rejecting tabs/newlines.
+			const matrix = parseTSV(text);
+			if (matrix.length === 0) return args.row;
 
-		return {
-			...args.row,
-			[args.column.key]: text,
-			[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(args.row), args.column.idx + 1)),
-		};
-	}, []);
+			if (matrix.length === 1 && (matrix[0]?.length ?? 0) <= 1) {
+				return {
+					...args.row,
+					[args.column.key]: matrix[0]?.[0] ?? "",
+					[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(args.row), args.column.idx + 1)),
+				};
+			}
+
+			// Multi-cell: delegate to the same expanding paste command using the
+			// args row/column position; return the row unchanged to avoid double-apply.
+			const visibleIdx = sortedRows.findIndex((r) => getRowId(r) === getRowId(args.row));
+			if (visibleIdx === -1) return args.row;
+			applyPasteAtLatest(getRowId(args.row), args.column.key, args.column.idx, matrix);
+			return args.row;
+		},
+		[applyPasteAtLatest, sortedRows],
+	);
 
 	const insertRowAbove = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -911,10 +1208,19 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		}
 		setColumnWidths(nextWidths);
 
+		// F10: insertion at or before the active cell shifts it right.
+		if (insertIdx <= currentCellPosition.current.idx) {
+			currentCellPosition.current = {
+				idx: currentCellPosition.current.idx + 1,
+				rowIdx: currentCellPosition.current.rowIdx,
+			};
+		}
 		clearRangeSelection();
-		applyGridState(nextRows, nextColumns, false, firstRowIsHeader ? nextColumns.length : 0);
+		// F09: remap sort keys instead of resetting so sorts survive column edits.
+		const nextSort = remapSort(sortColumns, { type: "insert", index: insertIdx });
+		commit(nextRows, nextColumns, nextSort, firstRowIsHeader ? nextColumns.length : 0, triggerSave);
 		setContextMenu(null);
-	}, [applyGridState, clearRangeSelection, columnWidths, columns, contextMenu, firstRowIsHeader, makeCol, rows]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, makeCol, rows, sortColumns, triggerSave]);
 
 	const insertColumnRight = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -952,10 +1258,19 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		}
 		setColumnWidths(nextWidths);
 
+		// F10: insertion at or before the active cell shifts it right.
+		if (insertIdx <= currentCellPosition.current.idx) {
+			currentCellPosition.current = {
+				idx: currentCellPosition.current.idx + 1,
+				rowIdx: currentCellPosition.current.rowIdx,
+			};
+		}
 		clearRangeSelection();
-		applyGridState(nextRows, nextColumns, false, firstRowIsHeader ? nextColumns.length : 0);
+		// F09: remap sort keys instead of resetting so sorts survive column edits.
+		const nextSortRight = remapSort(sortColumns, { type: "insert", index: insertIdx });
+		commit(nextRows, nextColumns, nextSortRight, firstRowIsHeader ? nextColumns.length : 0, triggerSave);
 		setContextMenu(null);
-	}, [applyGridState, clearRangeSelection, columnWidths, columns, contextMenu, firstRowIsHeader, makeCol, rows]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, makeCol, rows, sortColumns, triggerSave]);
 
 	const deleteColumn = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -992,19 +1307,28 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		}
 		setColumnWidths(nextWidths);
 
-		currentCellPosition.current = {
-			idx: Math.min(pos.colIdx, Math.max(0, nextColumns.length - 1)),
-			rowIdx: Math.min(pos.rowIdx, Math.max(0, rows.length - 1)),
-		};
+		// F10: adjust the active cell for the removed column.
+		const prevActive = currentCellPosition.current;
+		if (deletedIdx < prevActive.idx) {
+			currentCellPosition.current = { idx: prevActive.idx - 1, rowIdx: prevActive.rowIdx };
+		} else {
+			currentCellPosition.current = {
+				idx: Math.min(pos.colIdx, Math.max(0, nextColumns.length - 1)),
+				rowIdx: Math.min(pos.rowIdx, Math.max(0, rows.length - 1)),
+			};
+		}
 		clearRangeSelection();
-		applyGridState(
+		// F09: drop sorts on the deleted column, shift keys above it down.
+		const nextSortAfterDelete = remapSort(sortColumns, { type: "delete", index: deletedIdx });
+		commit(
 			nextRows,
 			nextColumns,
-			false,
+			nextSortAfterDelete,
 			firstRowIsHeader ? Math.min(headerFieldCount, nextColumns.length) : 0,
+			triggerSave,
 		);
 		setContextMenu(null);
-	}, [applyGridState, clearRangeSelection, columnWidths, columns, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns, triggerSave]);
 
 	const clearCell = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1033,11 +1357,12 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			y: 0,
 		};
 
+		// F07: single cells go through the same TSV extractor as ranges.
 		if (selectionRange) {
 			void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
 		} else {
-			const value = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
-			void writeClipboard(value);
+			const single: Position = { idx: pos.colIdx, rowIdx: pos.rowIdx };
+			void writeClipboard(extractRangeAsTSV(sortedRows, { start: single, end: single }));
 		}
 
 		setContextMenu(null);
@@ -1051,26 +1376,89 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			y: 0,
 		};
 
+		// F08: await the write and verify cells are unchanged before clearing.
 		if (selectionRange) {
-			void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
-			applyGridState(clearSelectedRange(selectionRange));
+			const range = selectionRange;
+			const snapshot: string[] = [];
+			for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+				for (let c = range.start.idx; c <= range.end.idx; c++) {
+					snapshot.push(sortedRows[r]?.[`col${c}`] ?? "");
+				}
+			}
+			const tsv = extractRangeAsTSV(sortedRows, range);
 			setContextMenu(null);
+			void (async () => {
+				let result: unknown;
+				try {
+					result = (await writeClipboard(tsv)) as unknown;
+				} catch {
+					reportClipboardFailure("Cut failed: clipboard write threw.", tsv);
+					return;
+				}
+				if (!isClipboardWriteOk(result)) {
+					reportClipboardFailure("Cut failed: clipboard write was rejected.", tsv);
+					return;
+				}
+				const latest = stateRef.current;
+				let i = 0;
+				for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
+					for (let c = range.start.idx; c <= range.end.idx; c++, i++) {
+						if ((latest.sortedRows[r]?.[`col${c}`] ?? "") !== snapshot[i]) return;
+					}
+				}
+				const idToSource = new Map<string, number>();
+				latest.rows.forEach((row, index) => {
+					idToSource.set(getRowId(row), index);
+				});
+				const nextRows = [...latest.rows];
+				for (let visibleRowIdx = range.start.rowIdx; visibleRowIdx <= range.end.rowIdx; visibleRowIdx++) {
+					const visibleRow = latest.sortedRows[visibleRowIdx];
+					const sourceIndex = visibleRow ? (idToSource.get(getRowId(visibleRow)) ?? -1) : -1;
+					if (sourceIndex === -1) continue;
+					const nextRow = { ...nextRows[sourceIndex]! };
+					for (let colIdx = range.start.idx; colIdx <= range.end.idx; colIdx++) {
+						nextRow[`col${colIdx}`] = "";
+					}
+					nextRow[ROW_FIELD_COUNT_KEY] = String(Math.max(getRowFieldCount(nextRow), range.end.idx + 1));
+					nextRows[sourceIndex] = nextRow;
+				}
+				commitLatest(nextRows, latest.columns, latest.sortColumns, latest.headerFieldCount);
+			})();
 			return;
 		}
 
-		const value = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
-		void writeClipboard(value);
-
-		const nextRows = updateVisibleRow(pos.rowIdx, (row) => ({
-			...row,
-			[`col${pos.colIdx}`]: "",
-			[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(row), pos.colIdx + 1)),
-		}));
-		if (nextRows) {
-			applyGridState(nextRows);
-		}
+		const singlePos: Position = { idx: pos.colIdx, rowIdx: pos.rowIdx };
+		const snapshotValue = sortedRows[pos.rowIdx]?.[`col${pos.colIdx}`] ?? "";
+		const singleTsv = extractRangeAsTSV(sortedRows, { start: singlePos, end: singlePos });
+		const colKey = `col${pos.colIdx}`;
 		setContextMenu(null);
-	}, [applyGridState, clearSelectedRange, contextMenu, selectionRange, sortedRows, updateVisibleRow]);
+		void (async () => {
+			let result: unknown;
+			try {
+				result = (await writeClipboard(singleTsv)) as unknown;
+			} catch {
+				reportClipboardFailure("Cut failed: clipboard write threw.", singleTsv);
+				return;
+			}
+			if (!isClipboardWriteOk(result)) {
+				reportClipboardFailure("Cut failed: clipboard write was rejected.", singleTsv);
+				return;
+			}
+			const latest = stateRef.current;
+			const visibleRow = latest.sortedRows[singlePos.rowIdx];
+			if (!visibleRow) return;
+			if ((visibleRow[colKey] ?? "") !== snapshotValue) return;
+			const sourceIndex = latest.rows.findIndex((r) => getRowId(r) === getRowId(visibleRow));
+			if (sourceIndex === -1) return;
+			const nextRows = [...latest.rows];
+			nextRows[sourceIndex] = {
+				...nextRows[sourceIndex]!,
+				[colKey]: "",
+				[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(nextRows[sourceIndex]!), singlePos.idx + 1)),
+			};
+			commitLatest(nextRows, latest.columns, latest.sortColumns, latest.headerFieldCount);
+		})();
+	}, [commitLatest, contextMenu, reportClipboardFailure, selectionRange, sortedRows]);
 
 	const contextMenuPaste = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1080,15 +1468,22 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			y: 0,
 		};
 
-		void readClipboard().then((text) => {
+		// F04: capture destination identity BEFORE the async read.
+		const destRow = sortedRows[pos.rowIdx];
+		const destRowId = destRow ? getRowId(destRow) : "";
+		const destColKey = columns[pos.colIdx]?.key ?? `col${pos.colIdx}`;
+		const destColIdx = pos.colIdx;
+		const sessionToken = docSessionRef.current;
+		void readClipboard().then((raw: unknown) => {
+			if (sessionToken !== docSessionRef.current) return;
+			const text = normalizeClipboardText(raw);
 			const grid = parseTSV(text);
 			if (grid.length === 0) return;
-
-			const { rows: nextRows, columns: nextColumns, headerFieldCount: nextHeaderFC } = pasteGridIntoRows(pos.rowIdx, pos.colIdx, grid);
-			applyGridState(nextRows, nextColumns, false, nextHeaderFC);
+			if (!destRowId) return;
+			applyPasteAtLatest(destRowId, destColKey, destColIdx, grid);
 		});
 		setContextMenu(null);
-	}, [applyGridState, contextMenu, pasteGridIntoRows]);
+	}, [applyPasteAtLatest, columns, contextMenu, sortedRows]);
 
 	const handleCellContextMenu = useCallback(
 		(args: CellMouseArgs<Row>, event: CellMouseEvent) => {
@@ -1135,6 +1530,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const handleContainerKeyDown = useCallback(
 		(event: KeyboardEvent<HTMLDivElement>) => {
 			const target = event.target as HTMLElement;
+			// F05: grid-cell events are owned by handleCellKeyDown — never double-fire here.
+			if (target?.closest?.('[data-rdg-cell], [role="gridcell"]')) {
+				return;
+			}
 			if (
 				target.tagName === "INPUT" ||
 				target.tagName === "TEXTAREA" ||
@@ -1160,28 +1559,33 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		[performRedo, performUndo],
 	);
 
+	// F15: clamp the context menu into the owner viewport (approx 200x240).
+	const menuViewport = containerRef.current?.ownerDocument?.documentElement;
+	const menuViewportW = menuViewport?.clientWidth || 1024;
+	const menuViewportH = menuViewport?.clientHeight || 768;
+	const menuX = contextMenu ? Math.max(0, Math.min(contextMenu.x, menuViewportW - 200)) : 0;
+	const menuY = contextMenu ? Math.max(0, Math.min(contextMenu.y, menuViewportH - 240)) : 0;
+
 	return (
-		<div className="csv-editor-container" onKeyDown={handleContainerKeyDown}>
+		<div className="csv-editor-container" ref={containerRef} onKeyDown={handleContainerKeyDown}>
 			<div className="csv-editor-toolbar">
 				<div className="csv-editor-actions">
-					<button type="button" onClick={appendRow} tabIndex={-1}>
+					<button type="button" onClick={appendRow}>
 						Add row
 					</button>
-					<button type="button" onClick={appendColumn} tabIndex={-1}>
+					<button type="button" onClick={appendColumn}>
 						Add column
 					</button>
 					<button
 						type="button"
 						onClick={renameSelectedColumn}
 						disabled={!firstRowIsHeader || columns.length === 0}
-						tabIndex={-1}
 					>
 						Rename column
 					</button>
 				</div>
 				<button
 					type="button"
-					tabIndex={-1}
 					onClick={() => {
 						void saveNow();
 					}}
@@ -1203,6 +1607,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					<button type="button" onClick={contextMenuCopy}>Copy</button>
 					<button type="button" onClick={contextMenuCut}>Cut</button>
 					<button type="button" onClick={contextMenuPaste}>Paste</button>
+				</div>
+			)}
+			{clipboardError && (
+				<div className="csv-clipboard-error" role="alert">
+					<span>{clipboardError}</span>
+					<button type="button" onClick={retryClipboardCut}>
+						Retry
+					</button>
+					<button type="button" onClick={() => setClipboardError(null)}>
+						Dismiss
+					</button>
 				</div>
 			)}
 			<div className="csv-editor-grid">
@@ -1232,32 +1647,35 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			</div>
 			{contextMenu &&
 				createPortal(
-					<div className="csv-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
-						<button onClick={insertRowAbove}>Insert row above</button>
-						<button onClick={insertRowBelow}>Insert row below</button>
-						<button onClick={deleteRow} disabled={rows.length <= 1}>
+					<div className="csv-context-menu" role="menu" style={{ left: menuX, top: menuY }}>
+						<button type="button" role="menuitem" onClick={insertRowAbove}>Insert row above</button>
+						<button type="button" role="menuitem" onClick={insertRowBelow}>Insert row below</button>
+						<button type="button" role="menuitem" onClick={deleteRow} disabled={rows.length <= 1}>
 							Delete row
 						</button>
 						<hr />
-						<button onClick={insertColumnLeft}>Insert column left</button>
-						<button onClick={insertColumnRight}>Insert column right</button>
-						<button onClick={deleteColumn} disabled={columns.length <= 1}>
+						<button type="button" role="menuitem" onClick={insertColumnLeft}>Insert column left</button>
+						<button type="button" role="menuitem" onClick={insertColumnRight}>Insert column right</button>
+						<button type="button" role="menuitem" onClick={deleteColumn} disabled={columns.length <= 1}>
 							Delete column
 						</button>
 						<hr />
-						<button onClick={clearCell}>Clear cell</button>
+						<button type="button" role="menuitem" onClick={clearCell}>Clear cell</button>
 						<hr />
-						<button onClick={contextMenuCopy}>Copy</button>
-						<button onClick={contextMenuCut}>Cut</button>
-						<button onClick={contextMenuPaste}>Paste</button>
+						<button type="button" role="menuitem" onClick={contextMenuCopy}>Copy</button>
+						<button type="button" role="menuitem" onClick={contextMenuCut}>Cut</button>
+						<button type="button" role="menuitem" onClick={contextMenuPaste}>Paste</button>
 					</div>,
-					document.body,
+					getOwnerBody(),
 				)}
 			{headerEditor &&
 				createPortal(
-					<div className="csv-modal-backdrop" onClick={() => setHeaderEditor(null)}>
+					<div className="csv-modal-backdrop" onClick={cancelHeaderRename}>
 						<div
 							className="csv-modal"
+							role="dialog"
+							aria-modal="true"
+							aria-label="Rename column"
 							onClick={(event) => {
 								event.stopPropagation();
 							}}
@@ -1282,7 +1700,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 									/>
 								</label>
 								<div className="csv-modal-actions">
-									<button type="button" onClick={() => setHeaderEditor(null)}>
+									<button type="button" onClick={cancelHeaderRename}>
 										Cancel
 									</button>
 									<button type="submit">Save</button>
@@ -1290,7 +1708,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 							</form>
 						</div>
 					</div>,
-					document.body,
+					getOwnerBody(),
 				)}
 		</div>
 	);

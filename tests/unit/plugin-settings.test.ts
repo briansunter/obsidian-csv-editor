@@ -1,0 +1,157 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import CSVEditorPlugin from "../../src/main";
+import { CSVEditorView } from "../../src/csvView";
+import { DEFAULT_SETTINGS } from "../../src/settings";
+
+interface TestablePlugin extends Omit<CSVEditorPlugin, "app"> {
+	loadData: () => Promise<unknown>;
+	saveData: (data: unknown) => Promise<void>;
+	app: { workspace: { getLeavesOfType: (type: string) => { view: unknown }[] } };
+}
+
+function makePlugin(stored: unknown, leaves: { view: unknown }[] = []): TestablePlugin {
+	const plugin = new (CSVEditorPlugin as unknown as new () => TestablePlugin)();
+	plugin.loadData = () => Promise.resolve(stored);
+	plugin.saveData = vi.fn(() => Promise.resolve());
+	plugin.app = { workspace: { getLeavesOfType: () => leaves } };
+	return plugin;
+}
+
+function makeView(plugin: TestablePlugin): CSVEditorView {
+	return new CSVEditorView({} as never, plugin as unknown as never);
+}
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe("CSVEditorPlugin settings lifecycle", () => {
+	it("loadSettings sanitizes hostile stored data instead of bare Object.assign", async () => {
+		const plugin = makePlugin({ delimiter: "bogus", autoSaveDelay: 99999, autoSave: "yes" });
+		await plugin.loadSettings();
+		expect(plugin.settings.delimiter).toBe("auto");
+		expect(plugin.settings.autoSaveDelay).toBe(2000);
+		expect(plugin.settings.autoSave).toBe(false);
+	});
+
+	it("loadSettings falls back to defaults when nothing was stored", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
+	});
+
+	it("saveSettings persists and refreshes reinterpretation changes", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const view = makeView(plugin);
+		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+		plugin.settings.delimiter = ";";
+		await plugin.saveSettings();
+
+		expect(plugin.saveData).toHaveBeenCalledWith(plugin.settings);
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("saveSettings uses applyPresentationSettings for resize-only changes", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const view = makeView(plugin);
+		const apply = vi.fn().mockResolvedValue(undefined);
+		(view as unknown as { applyPresentationSettings: () => Promise<void> }).applyPresentationSettings = apply;
+		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		await plugin.saveSettings();
+
+		expect(apply).toHaveBeenCalledTimes(1);
+		expect(refreshSpy).not.toHaveBeenCalled();
+	});
+
+	it("saveSettings falls back to refresh when the hook is absent", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const view = makeView(plugin);
+		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		await plugin.saveSettings();
+
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("saveSettings logs but does not throw when the hook rejects", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const view = makeView(plugin);
+		(view as unknown as { applyPresentationSettings: () => Promise<void> }).applyPresentationSettings =
+			vi.fn().mockRejectedValue(new Error("hook failed"));
+		const refreshSpy = vi.spyOn(view, "refresh").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		await expect(plugin.saveSettings()).resolves.toBeUndefined();
+
+		expect(consoleSpy).toHaveBeenCalledWith(
+			"CSV Editor could not apply presentation settings",
+			expect.any(Error),
+		);
+		expect(refreshSpy).not.toHaveBeenCalled();
+	});
+
+	it("onload wires the view, extension, and settings tab", async () => {
+		const plugin = makePlugin(null);
+		const registerView = vi.fn();
+		const registerExtensions = vi.fn();
+		const addSettingTab = vi.fn();
+		(plugin as any).registerView = registerView;
+		(plugin as any).registerExtensions = registerExtensions;
+		(plugin as any).addSettingTab = addSettingTab;
+
+		await plugin.onload();
+
+		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
+		expect(registerView).toHaveBeenCalledTimes(1);
+		expect(registerExtensions).toHaveBeenCalledWith(["csv"], expect.any(String));
+		expect(addSettingTab).toHaveBeenCalledTimes(1);
+	});
+
+	it("saveSettings logs when a view refresh rejects", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const view = makeView(plugin);
+		vi.spyOn(view, "refresh").mockRejectedValue(new Error("refresh failed"));
+		plugin.app.workspace.getLeavesOfType = () => [{ view }];
+		plugin.onunload();
+
+		plugin.settings.delimiter = ";";
+		await plugin.saveSettings();
+
+		await vi.waitFor(() =>
+			expect(consoleSpy).toHaveBeenCalledWith(
+				"CSV Editor could not refresh after settings changed",
+				expect.any(Error),
+			),
+		);
+	});
+
+	it("saveSettings without a prior loadSettings falls back to defaults for change detection", async () => {
+		const plugin = makePlugin(null, []);
+		plugin.settings = { ...DEFAULT_SETTINGS };
+		await plugin.saveSettings();
+		expect(plugin.saveData).toHaveBeenCalledWith(plugin.settings);
+	});
+
+	it("saveSettings ignores leaves that are not CSV editor views", async () => {
+		const plugin = makePlugin(null);
+		await plugin.loadSettings();
+		plugin.app.workspace.getLeavesOfType = () => [{ view: {} }];
+		await expect(plugin.saveSettings()).resolves.toBeUndefined();
+		expect(plugin.saveData).toHaveBeenCalledTimes(1);
+	});
+});

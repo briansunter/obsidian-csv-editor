@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	ROW_ID_KEY,
 	createRow,
+	decodeClipboardMatrix,
+	encodeClipboardMatrix,
 	extractRangeAsTSV,
 	getRowFieldCount,
 	getRowId,
@@ -9,7 +11,9 @@ import {
 	makeEmptyRow,
 	normalizeRange,
 	parseTSV,
+	quoteTSVCell,
 	readClipboard,
+	readClipboardText,
 	writeClipboard,
 	type Position,
 	type SelectionRange,
@@ -160,12 +164,12 @@ describe("extractRangeAsTSV", () => {
 		expect(extractRangeAsTSV(rows, range)).toBe("a\tb\nd\te");
 	});
 
-	it("returns empty string for out-of-bounds access", () => {
+	it("returns quoted empty string for out-of-bounds access (single empty cell encodes as `\"\"`)", () => {
 		const range: SelectionRange = {
 			start: { idx: 5, rowIdx: 0 },
 			end: { idx: 5, rowIdx: 0 },
 		};
-		expect(extractRangeAsTSV(rows, range)).toBe("");
+		expect(extractRangeAsTSV(rows, range)).toBe('""');
 	});
 });
 
@@ -194,8 +198,8 @@ describe("parseTSV", () => {
 		expect(parseTSV("a\tb\rc\td")).toEqual([["a", "b"], ["c", "d"]]);
 	});
 
-	it("strips trailing empty line", () => {
-		expect(parseTSV("a\tb\n")).toEqual([["a", "b"]]);
+	it("preserves a trailing empty row (lossless: trailing newline is data)", () => {
+		expect(parseTSV("a\tb\n")).toEqual([["a", "b"], [""]]);
 	});
 
 	it("handles empty cells", () => {
@@ -287,6 +291,10 @@ describe("extractRangeAsTSV → parseTSV round-trip", () => {
 		const complex = 'a\t"b"\nc';
 		expect(roundTrip([[complex]])).toEqual([[complex]]);
 	});
+
+	it("round-trips a single empty cell distinctly from missing content", () => {
+		expect(roundTrip([[""]])).toEqual([[""]]);
+	});
 });
 
 describe("makeEmptyRow", () => {
@@ -326,23 +334,93 @@ describe("writeClipboard / readClipboard", () => {
 	});
 
 	it("writes and reads from clipboard", async () => {
-		await writeClipboard("hello");
-		const text = await readClipboard();
-		expect(text).toBe("hello");
+		const result = await writeClipboard("hello");
+		expect(result).toEqual({ ok: true, fallback: false });
+		const read = await readClipboard();
+		expect(read).toEqual({ text: "hello", fromFallback: false });
 	});
 
 	it("falls back to in-memory buffer when clipboard.writeText fails", async () => {
 		navigator.clipboard.writeText = vi.fn().mockRejectedValue(new Error("denied"));
-		await writeClipboard("fallback-value");
+		const result = await writeClipboard("fallback-value");
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error).toBeInstanceOf(Error);
 		navigator.clipboard.readText = vi.fn().mockRejectedValue(new Error("denied"));
-		const text = await readClipboard();
-		expect(text).toBe("fallback-value");
+		const read = await readClipboard();
+		expect(read).toEqual({ text: "fallback-value", fromFallback: true });
 	});
 
 	it("updates in-memory buffer when reading from clipboard succeeds", async () => {
 		await writeClipboard("value1");
 		clipboardText = "value2";
-		const text = await readClipboard();
-		expect(text).toBe("value2");
+		const read = await readClipboard();
+		expect(read).toEqual({ text: "value2", fromFallback: false });
+	});
+
+	it("readClipboardText returns just the text (legacy wrapper)", async () => {
+		await writeClipboard("hello");
+		await expect(readClipboardText()).resolves.toBe("hello");
+	});
+});
+
+describe("quoteTSVCell", () => {
+	it("quotes the empty string so it round-trips distinctly", () => {
+		expect(quoteTSVCell("")).toBe('""');
+	});
+
+	it("leaves plain values bare", () => {
+		expect(quoteTSVCell("hello")).toBe("hello");
+	});
+});
+
+describe("encodeClipboardMatrix", () => {
+	it("encodes an empty matrix as an empty string", () => {
+		expect(encodeClipboardMatrix([])).toBe("");
+	});
+
+	it("encodes a single empty cell as quoted empty", () => {
+		expect(encodeClipboardMatrix([[""]])).toBe('""');
+	});
+
+	it("joins cells with tabs and rows with LF", () => {
+		expect(encodeClipboardMatrix([["a", "b"], ["c", "d"]])).toBe("a\tb\nc\td");
+	});
+
+	it("encodes a trailing empty row via quoted empties", () => {
+		expect(encodeClipboardMatrix([["a"], [""]])).toBe('a\n""');
+	});
+});
+
+describe("decodeClipboardMatrix", () => {
+	it("decodes empty input as a single empty cell (lossless)", () => {
+		expect(decodeClipboardMatrix("")).toEqual([[""]]);
+	});
+
+	it("preserves a trailing empty row", () => {
+		expect(decodeClipboardMatrix("a\n")).toEqual([["a"], [""]]);
+	});
+
+	it("decodes a quoted empty cell", () => {
+		expect(decodeClipboardMatrix('""')).toEqual([[""]]);
+	});
+
+	it("round-trips a matrix ending in an empty row", () => {
+		const matrix = [["a"], [""]];
+		expect(decodeClipboardMatrix(encodeClipboardMatrix(matrix))).toEqual(matrix);
+	});
+
+	it("round-trips trailing empty columns", () => {
+		const matrix = [["a", "", ""]];
+		expect(decodeClipboardMatrix(encodeClipboardMatrix(matrix))).toEqual(matrix);
+	});
+});
+
+describe("parseTSV result-object bridge", () => {
+	it("accepts a { text } clipboard result object", () => {
+		expect(parseTSV({ text: "a\tb" })).toEqual([["a", "b"]]);
+	});
+
+	it("maps an empty-text result to [] (paste no-op guard)", () => {
+		expect(parseTSV({ text: "" })).toEqual([]);
 	});
 });

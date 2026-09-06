@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCSV, serializeCSV, sniffDelimiter } from "../../src/csvParser";
+import { parseCSV, parseCSVWithDiagnostics, serializeCSV, sniffDelimiter } from "../../src/csvParser";
 
 describe("parseCSV", () => {
 	it("returns empty result for empty string", () => {
@@ -388,6 +388,16 @@ describe("sniffDelimiter", () => {
 		const raw = "name;age\r\nAlice;30\r\nBob;25\r\n";
 		expect(sniffDelimiter(raw)).toBe(";");
 	});
+
+	it("counts leading/trailing tabs as delimiter evidence", () => {
+		const raw = "\ta\tb\n\t1\t2\n";
+		expect(sniffDelimiter(raw)).toBe("	");
+	});
+
+	it("still skips blank lines when sniffing", () => {
+		const raw = "a;b\n\n1;2\n";
+		expect(sniffDelimiter(raw)).toBe(";");
+	});
 });
 
 // ─── parseCSV with firstRowIsHeader = false ───────────────────────────────────
@@ -554,5 +564,54 @@ describe("sniffDelimiter tie-breaking", () => {
 		// Comma should win on both min AND total.
 		const raw = "a,b,c\n1,2,3";
 		expect(sniffDelimiter(raw)).toBe(",");
+	});
+});
+
+// ─── parseCSVWithDiagnostics ─────────────────────────────────────────────────
+
+describe("parseCSVWithDiagnostics", () => {
+	it("reports no diagnostics for clean input", () => {
+		const result = parseCSVWithDiagnostics("a,b\n1,2", ",");
+		expect(result.headers).toEqual(["a", "b"]);
+		expect(result.rows).toEqual([["1", "2"]]);
+		expect(result.diagnostics).toEqual([]);
+	});
+
+	it("detects an unterminated quoted field", () => {
+		const result = parseCSVWithDiagnostics('"abc,def', ",");
+		expect(result.headers).toEqual(["abc,def"]);
+		expect(result.diagnostics).toEqual([
+			{ record: 0, field: 0, offset: 0, message: "unterminated quoted field" },
+		]);
+	});
+
+	it("detects a quote inside an unquoted field", () => {
+		const result = parseCSVWithDiagnostics('a"b,c', ",");
+		expect(result.headers).toEqual(["ab,c"]);
+		expect(result.diagnostics).toContainEqual({
+			record: 0,
+			field: 0,
+			offset: 1,
+			message: "quote inside unquoted field",
+		});
+	});
+
+	it("detects text after a closing quote before the delimiter", () => {
+		const result = parseCSVWithDiagnostics('"a"x,b', ",");
+		expect(result.headers).toEqual(["ax", "b"]);
+		expect(result.diagnostics).toContainEqual({
+			record: 0,
+			field: 0,
+			offset: 3,
+			message: "text after closing quote before delimiter or newline",
+		});
+	});
+
+	it("keeps parseCSV output identical to the diagnostics matrix", () => {
+		const raw = '"a"x\nb"c\nd';
+		const plain = parseCSV(raw, ",");
+		const withDiagnostics = parseCSVWithDiagnostics(raw, ",");
+		expect(plain.headers).toEqual(withDiagnostics.headers);
+		expect(plain.rows).toEqual(withDiagnostics.rows);
 	});
 });

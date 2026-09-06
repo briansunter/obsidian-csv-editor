@@ -23,6 +23,25 @@ export interface SerializeOptions {
 }
 
 /**
+ * A single malformed-CSV finding. `record` is the 0-based record index in the
+ * parsed matrix (header row included when `firstRowIsHeader` is true),
+ * `field` is the 0-based field index within that record, and `offset` is the
+ * 0-based character offset in the parser input (BOM stripped, one trailing
+ * newline stripped) where the offending construct starts.
+ */
+export interface CsvDiagnostic {
+	record: number;
+	field: number;
+	offset: number;
+	message: string;
+}
+
+/** {@link CSVParsed} plus the malformed-CSV findings from the parse. */
+export interface ParseResult extends CSVParsed {
+	diagnostics: CsvDiagnostic[];
+}
+
+/**
  * Sniff the most likely delimiter for `raw` by counting candidate delimiter
  * characters that appear OUTSIDE quoted regions on the first up-to-10
  * non-empty logical records.
@@ -41,7 +60,7 @@ export interface SerializeOptions {
  * @param fallback      Delimiter to return when detection is inconclusive.
  */
 export function sniffDelimiter(raw: string, fallback = ","): string {
-	const candidates = [",", ";", "\t", "|"] as const;
+	const candidates = [",", ";", "	", "|"] as const;
 
 	// Split into at most 10 non-empty logical records for sniffing. Newlines
 	// inside quoted fields are part of the record and must not reset delimiter
@@ -62,8 +81,11 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 		}
 
 		if (!inQuotes && (ch === "\n" || ch === "\r" || i === raw.length)) {
-			const line = raw.slice(lineStart, i).trim();
-			if (line.length > 0) lines.push(line);
+			// Keep the raw slice for counting so leading/trailing tabs (or
+			// other whitespace) still count as delimiter evidence; only the
+			// blank-line predicate trims.
+			const slice = raw.slice(lineStart, i);
+			if (slice.trim().length > 0) lines.push(slice);
 			// Skip CRLF
 			if (ch === "\r" && raw[i + 1] === "\n") i++;
 			lineStart = i + 1;
@@ -136,7 +158,23 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 	return best;
 }
 
-export function parseCSV(raw: string, delimiter: string, options?: ParseOptions): CSVParsed {
+/**
+ * Parse CSV and also report malformed-CSV diagnostics. Detects:
+ * - unterminated quoted field (EOF reached while still in quotes),
+ * - a quote inside an unquoted field (quote where the current field already
+ *   has content, i.e. not at field start),
+ * - text after a closing quote before the next delimiter/newline (e.g. `"a"x`).
+ *
+ * Diagnostics are observational only: the returned matrix is normalized
+ * exactly as {@link parseCSV} produces (quotes toggle, stray suffixes fold
+ * into the cell). A single offset may yield more than one diagnostic when
+ * several rules apply (e.g. `"a""b"`).
+ */
+export function parseCSVWithDiagnostics(
+	raw: string,
+	delimiter: string,
+	options?: ParseOptions,
+): ParseResult {
 	const firstRowIsHeader = options?.firstRowIsHeader ?? true;
 
 	// Detect and strip a leading UTF-8 BOM so it does not corrupt the first cell.
@@ -159,11 +197,11 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 		toParse = body.slice(0, -1);
 	}
 
-	const matrix = parseCSVMatrix(toParse, delimiter);
+	const { matrix, diagnostics } = parseCSVMatrixWithDiagnostics(toParse, delimiter);
 	if (matrix.length === 0) {
 		// Empty input → no trailing newline (nothing to trail). Non-empty but
 		// contentless input (e.g. just "\n") uses the detected trailingNewline.
-		return { headers: [], rows: [], eol, trailingNewline: body.length === 0 ? false : trailingNewline, hasBOM };
+		return { headers: [], rows: [], eol, trailingNewline: body.length === 0 ? false : trailingNewline, hasBOM, diagnostics };
 	}
 
 	if (!firstRowIsHeader) {
@@ -173,6 +211,7 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 			eol,
 			trailingNewline,
 			hasBOM,
+			diagnostics,
 		};
 	}
 
@@ -182,17 +221,46 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 		eol,
 		trailingNewline,
 		hasBOM,
+		diagnostics,
 	};
 }
 
+export function parseCSV(raw: string, delimiter: string, options?: ParseOptions): CSVParsed {
+	// Routed through the diagnostics parser; findings are discarded here so
+	// the normalized output contract is unchanged.
+	const result = parseCSVWithDiagnostics(raw, delimiter, options);
+	return {
+		headers: result.headers,
+		rows: result.rows,
+		eol: result.eol,
+		trailingNewline: result.trailingNewline,
+		hasBOM: result.hasBOM,
+	};
+}
+
+// Preserved legacy entry point (F12): same signature/behavior as before,
+// diagnostics-collecting implementation lives in parseCSVMatrixWithDiagnostics.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function parseCSVMatrix(raw: string, delimiter: string): string[][] {
+	return parseCSVMatrixWithDiagnostics(raw, delimiter).matrix;
+}
+
+function parseCSVMatrixWithDiagnostics(
+	raw: string,
+	delimiter: string,
+): { matrix: string[][]; diagnostics: CsvDiagnostic[] } {
 	if (raw.length === 0) {
-		return [];
+		return { matrix: [], diagnostics: [] };
 	}
 
 	const rows: string[][] = [[]];
+	const diagnostics: CsvDiagnostic[] = [];
 	let currentField = "";
 	let inQuotes = false;
+	/** Offset of the opening quote of the currently open quoted field. */
+	let quoteOpenOffset = -1;
+	/** Set after a closing quote; the next non-delimiter/non-newline char is stray text. */
+	let afterClosingQuote = false;
 
 	for (let i = 0; i < raw.length; i++) {
 		const ch = raw[i];
@@ -204,6 +272,7 @@ function parseCSVMatrix(raw: string, delimiter: string): string[][] {
 					i++;
 				} else {
 					inQuotes = false;
+					afterClosingQuote = true;
 				}
 			} else {
 				currentField += ch;
@@ -212,8 +281,39 @@ function parseCSVMatrix(raw: string, delimiter: string): string[][] {
 		}
 
 		if (ch === '"') {
+			if (afterClosingQuote) {
+				// A quote opening right after a close (e.g. `"a""b"`) is both
+				// stray text after the close and a mid-field quote; report the
+				// former here and the latter below.
+				diagnostics.push({
+					record: rows.length - 1,
+					field: rows[rows.length - 1]!.length,
+					offset: i,
+					message: "text after closing quote before delimiter or newline",
+				});
+				afterClosingQuote = false;
+			}
+			if (currentField.length > 0) {
+				diagnostics.push({
+					record: rows.length - 1,
+					field: rows[rows.length - 1]!.length,
+					offset: i,
+					message: "quote inside unquoted field",
+				});
+			}
 			inQuotes = true;
+			quoteOpenOffset = i;
 			continue;
+		}
+
+		if (afterClosingQuote && ch !== delimiter && ch !== "\n" && ch !== "\r") {
+			diagnostics.push({
+				record: rows.length - 1,
+				field: rows[rows.length - 1]!.length,
+				offset: i,
+				message: "text after closing quote before delimiter or newline",
+			});
+			afterClosingQuote = false;
 		}
 
 		if (ch === delimiter) {
@@ -237,8 +337,17 @@ function parseCSVMatrix(raw: string, delimiter: string): string[][] {
 		currentField += ch;
 	}
 
+	if (inQuotes) {
+		diagnostics.push({
+			record: rows.length - 1,
+			field: rows[rows.length - 1]!.length,
+			offset: quoteOpenOffset,
+			message: "unterminated quoted field",
+		});
+	}
+
 	rows[rows.length - 1]?.push(currentField);
-	return rows;
+	return { matrix: rows, diagnostics };
 }
 
 export function serializeCSV(

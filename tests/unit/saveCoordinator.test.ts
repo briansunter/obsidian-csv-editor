@@ -64,9 +64,11 @@ describe("SaveCoordinator", () => {
 			autoSaveDelay: 0,
 		});
 
-		await coordinator.saveNow("unsaved");
+		await expect(coordinator.saveNow("unsaved")).rejects.toThrow("disk full");
 
 		expect(coordinator.isDirty()).toBe(true);
+		expect(coordinator.getLastError()).toBe(error);
+		await expect(coordinator.flushWithResult()).resolves.toEqual({ status: "failed", error });
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", error);
 	});
 

@@ -12,12 +12,15 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: "happy-dom",
-		include: ["tests/unit/**/*.test.{ts,tsx}", "tests/component/**/*.test.{ts,tsx}"],
+		include: ["tests/unit/**/*.test.{ts,tsx}", "tests/component/**/*.test.{ts,tsx}", "tests/integration/**/*.test.{ts,tsx}"],
 		setupFiles: ["tests/setup.ts"],
 		coverage: {
 			provider: "v8",
 			include: ["src/**/*.ts", "src/**/*.tsx"],
-			exclude: ["src/main.ts", "src/csvView.tsx", "src/settings.ts"],
+			// csvView.tsx is view-lifecycle code that needs a live Obsidian
+			// leaf and is covered by the Chromium browser suite instead.
+			// main.ts and settings.ts are unit-tested, so they stay in the gate.
+			exclude: ["src/csvView.tsx"],
 			reporter: ["text", "html", "lcov"],
 			thresholds: {
 				lines: 95,

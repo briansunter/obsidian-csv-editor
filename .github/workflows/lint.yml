@@ -14,7 +14,7 @@ jobs:
             - uses: actions/checkout@v4
             - uses: oven-sh/setup-bun@v2
               with:
-                  bun-version: latest
+                  bun-version: 1.2.x
             - run: bun install --frozen-lockfile
             # Type-check src/ and production bundle
             - run: bun run build
@@ -22,10 +22,19 @@ jobs:
             - run: bun run lint
             # Type-check test sources + vitest configs in isolation
             - run: bun run test:types
-            # Unit + component tests
-            - run: bun run test:unit
-            # Coverage gate (enforces thresholds; runs the same suite with coverage)
+            # Unit + component tests with the coverage gate in a single run
+            # (test:coverage runs the same suite as test:unit plus thresholds)
             - run: bun run test:coverage
             # Browser suite needs a Chromium binary; install it reproducibly
             - run: bunx playwright install --with-deps chromium
             - run: bun run test:browser
+            # Collect browser failure artifacts for debugging flakes
+            - name: Upload browser failure artifacts
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: browser-test-results
+                  path: |
+                      test-results/
+                      playwright-report/
+                  if-no-files-found: ignore

@@ -6,12 +6,20 @@
  *   - If a newer snapshot arrives while a save is in-flight, it is written
  *     immediately after the in-flight save resolves (never lost, never skipped).
  *   - saveNow / flush do not resolve until the latest pending snapshot is on
- *     disk (or a save has failed).
+ *     disk; they REJECT on save failure (drain rethrows, pending stays dirty).
+ *   - lastError holds the most recent save failure (null once a save succeeds
+ *     again); getLastError() exposes it and flushWithResult() maps the
+ *     resolve/reject outcome to a discriminated SaveResult.
  *   - Dirty / pending state is cleared only when the saved snapshot is still
  *     the latest pending one. A failed save leaves the latest snapshot dirty.
+ *   - kick() never throws: background debounce failures only log via
+ *     console.error and leave pending dirty (no tight retry loop).
  *   - Debounce (autoSave) and manual-save (autoSave=false) behaviour are
  *     preserved; with autoSave off, edits only mark dirty and never auto-fire.
  */
+
+/** Discriminated outcome of a flush: resolved save vs. rejection reason. */
+export type SaveResult = { status: "saved" } | { status: "failed"; error: unknown };
 
 export interface SaveCoordinatorOptions {
 	save: (text: string) => Promise<void>;
@@ -28,6 +36,8 @@ export class SaveCoordinator {
 	private readonly autoSave: boolean;
 	private readonly autoSaveDelay: number;
 	private readonly onDirtyChange?: (dirty: boolean) => void;
+	/** Most recent save failure, or null once a save has succeeded again. */
+	lastError: unknown = null;
 
 	constructor(opts: SaveCoordinatorOptions) {
 		this.save = opts.save;
@@ -57,6 +67,21 @@ export class SaveCoordinator {
 	async flush(): Promise<void> {
 		this.clearTimer();
 		await this.drain();
+	}
+
+	/** Flush and map the resolve/reject outcome to a discriminated result. */
+	async flushWithResult(): Promise<SaveResult> {
+		try {
+			await this.flush();
+			return { status: "saved" };
+		} catch (error: unknown) {
+			return { status: "failed", error };
+		}
+	}
+
+	/** The most recent save failure, or null once a save has succeeded again. */
+	getLastError(): unknown {
+		return this.lastError;
 	}
 
 	/** Cancel any pending debounce timer without saving. */
@@ -93,6 +118,7 @@ export class SaveCoordinator {
 			.then(() => {
 				if (this.pending === text) {
 					this.pending = null;
+					this.lastError = null;
 					this.onDirtyChange?.(false);
 				}
 			});
@@ -109,6 +135,7 @@ export class SaveCoordinator {
 				}
 			},
 			(error: unknown) => {
+				this.lastError = error;
 				console.error("CSV Editor save failed", error);
 				this.inFlight = null;
 			},
@@ -117,17 +144,16 @@ export class SaveCoordinator {
 
 	/**
 	 * Await the in-flight save (if any), then keep saving until the pending
-	 * snapshot is cleared. Stops on the first failure (pending stays dirty).
+	 * snapshot is cleared. Rethrows the first failure (pending stays dirty) so
+	 * saveNow / flush reject instead of swallowing the error.
 	 */
 	private async drain(): Promise<void> {
 		for (;;) {
 			const current = this.inFlight;
 			if (current !== null) {
-				try {
-					await current;
-				} catch {
-					return;
-				}
+				// Let failures propagate: saveNow / flush reject and the
+				// pending snapshot stays dirty (no swallowing, no retry loop).
+				await current;
 			}
 			if (this.pending === null) return;
 			this.kick();

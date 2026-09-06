@@ -40,8 +40,26 @@ export function getNextTabPosition(
 	return { idx: nextIdx, rowIdx: nextRowIdx };
 }
 
-export function rebuildRow(row: Row, colCount: number, resolveValue: (columnIndex: number) => string): Row {
-	const nextRow = { [ROW_ID_KEY]: getRowId(row), [ROW_FIELD_COUNT_KEY]: String(colCount) } as Row;
+/**
+ * Rebuild a row for a new column width while preserving its serializable
+ * field count (jagged-row preservation): by default the row keeps
+ * `min(declared field count, colCount)` instead of being forced to the full
+ * grid width. Rows without field-count metadata fall back to `colCount`.
+ * Pass `opts.fieldCount` for an explicit width (e.g. when expanding a row).
+ * The result is always clamped to `[0, colCount]`.
+ */
+export function rebuildRow(
+	row: Row,
+	colCount: number,
+	resolveValue: (columnIndex: number) => string,
+	opts?: { fieldCount?: number },
+): Row {
+	const hasFieldCount = Object.prototype.hasOwnProperty.call(row, ROW_FIELD_COUNT_KEY);
+	const declared =
+		opts?.fieldCount ?? (hasFieldCount ? getRowFieldCount(row) : colCount);
+	const safe = Number.isFinite(declared) ? declared : colCount;
+	const preserved = Math.min(Math.max(safe, 0), colCount);
+	const nextRow = { [ROW_ID_KEY]: getRowId(row), [ROW_FIELD_COUNT_KEY]: String(preserved) } as Row;
 	for (let i = 0; i < colCount; i++) {
 		nextRow[`col${i}`] = resolveValue(i);
 	}
@@ -80,16 +98,59 @@ export function objectsToRowsWithFieldCounts(objs: Row[], colCount: number): str
 	});
 }
 
+/** Column insert/delete edit used by {@link remapSortKeys}. */
+export type SortEdit = { type: "insert"; index: number } | { type: "delete"; index: number };
+
+/**
+ * Remap `colN`-keyed sort columns across a column insert/delete: on insert,
+ * keys with `N >= index` shift up by one; on delete, the sort on the removed
+ * column is dropped and keys with `N > index` shift down by one. Non-`colN`
+ * keys pass through untouched.
+ */
+export function remapSortKeys<T extends { columnKey: string }>(
+	sortColumns: readonly T[],
+	edit: SortEdit,
+): T[] {
+	const out: T[] = [];
+	for (const sort of sortColumns) {
+		const match = /^col(\d+)$/.exec(sort.columnKey);
+		if (!match) {
+			out.push(sort);
+			continue;
+		}
+		const n = Number(match[1]);
+		if (edit.type === "insert") {
+			out.push(n >= edit.index ? { ...sort, columnKey: `col${n + 1}` } : sort);
+		} else {
+			if (n === edit.index) continue; // drop sorts on the deleted column
+			out.push(n > edit.index ? { ...sort, columnKey: `col${n - 1}` } : sort);
+		}
+	}
+	return out;
+}
+
 export function getCellPositionFromElement(el: Element): Position | null {
-	const cell = el.closest("[role='gridcell'], [role='columnheader']");
+	// Header clicks are not data cells.
+	const cell = el.closest("[role='gridcell']");
 	if (!cell) return null;
 
-	const colIdx = Number(cell.getAttribute("aria-colindex")) - 1;
-	const row = cell.closest("[aria-rowindex]");
+	const colAttr = cell.getAttribute("aria-colindex");
+	// Search from the cell's parent so a `closest` match can never be the
+	// cell itself; the row must be a distinct [role='row'] or
+	// [aria-rowindex] ancestor.
+	const row = cell.parentElement?.closest("[role='row'], [aria-rowindex]") ?? null;
 	if (!row) return null;
 
-	const rowIdx = Number(row.getAttribute("aria-rowindex")) - 1;
-	if (Number.isNaN(colIdx) || Number.isNaN(rowIdx)) return null;
+	const rowAttr = row.getAttribute("aria-rowindex");
+	if (colAttr === null || rowAttr === null) return null;
+	// The header row (aria-rowindex "1") is not a data row.
+	if (rowAttr.trim() === "1") return null;
+
+	// Header is row 1, so the first data row is 2 -> 0-based rowIdx 0.
+	const colIdx = Number(colAttr) - 1;
+	const rowIdx = Number(rowAttr) - 2;
+	if (!Number.isInteger(colIdx) || !Number.isInteger(rowIdx)) return null;
+	if (colIdx < 0 || rowIdx < 0) return null;
 
 	return { idx: colIdx, rowIdx };
 }

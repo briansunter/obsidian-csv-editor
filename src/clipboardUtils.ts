@@ -62,49 +62,79 @@ export function isInRange(pos: Position, range: SelectionRange): boolean {
 	);
 }
 
-/** Quote a TSV cell value if it contains special characters (Excel-style). */
-function quoteTSVCell(value: string): string {
-	if (value.includes("\t") || value.includes("\n") || value.includes("\r") || value.includes('"')) {
+/**
+ * Quote a TSV cell value (Excel-style). A cell is quoted when it is empty or
+ * contains a tab, newline, carriage return, or double quote, so that a single
+ * empty cell encodes as `""` and round-trips distinctly from missing content.
+ */
+export function quoteTSVCell(value: string): string {
+	if (
+		value === "" ||
+		value.includes("	") ||
+		value.includes("\n") ||
+		value.includes("\r") ||
+		value.includes('"')
+	) {
 		return `"${value.replace(/"/g, '""')}"`;
 	}
 	return value;
 }
 
+/**
+ * Encode a string matrix to TSV for the clipboard. Every cell goes through
+ * {@link quoteTSVCell} (empty cells become `""`), cells join with tabs and
+ * rows with `\n`. An empty matrix encodes as `""`.
+ */
+export function encodeClipboardMatrix(matrix: string[][]): string {
+	if (matrix.length === 0) return "";
+	return matrix.map((row) => row.map(quoteTSVCell).join("	")).join("\n");
+}
+
 export function extractRangeAsTSV(rows: Row[], range: SelectionRange): string {
-	const lines: string[] = [];
+	const matrix: string[][] = [];
 
 	for (let r = range.start.rowIdx; r <= range.end.rowIdx; r++) {
 		const cells: string[] = [];
 		for (let c = range.start.idx; c <= range.end.idx; c++) {
-			cells.push(quoteTSVCell(rows[r]?.[`col${c}`] ?? ""));
+			cells.push(rows[r]?.[`col${c}`] ?? "");
 		}
-		lines.push(cells.join("\t"));
+		matrix.push(cells);
 	}
 
-	return lines.join("\n");
+	return encodeClipboardMatrix(matrix);
 }
 
-export function parseTSV(text: string): string[][] {
-	if (!text) return [];
-
+/**
+ * Shared TSV row parser. Unlike the legacy {@link parseTSV} empty-input
+ * shortcut, this core preserves trailing empty rows/cols: text ending in a
+ * newline yields a trailing `[""]` row, and a trailing tab yields a trailing
+ * `""` cell. Quoted cells may span newlines; a malformed suffix after a
+ * closing quote (e.g. `"a"x`) is folded into the cell so parsing always
+ * makes progress.
+ */
+function parseTSVCore(text: string): string[][] {
 	const rows: string[][] = [];
 	let i = 0;
 	const n = text.length;
 
-	while (i <= n) {
+	// Outer loop parses one row per iteration. `text` is guaranteed non-empty
+	// by the callers, so the first iteration always produces at least one row.
+	while (true) {
 		const row: string[] = [];
 
-		while (i <= n) {
-			if (i === n) {
-				// End of input: finalize the last cell (empty) and stop
-				// Only push the trailing empty cell if the row is non-empty (avoids trailing row)
-				if (row.length > 0) row.push("");
-				break;
-			}
+		// EOF exactly at a row boundary means the text ended with a newline:
+		// emit the trailing empty row instead of dropping it.
+		if (i >= n) {
+			row.push("");
+			rows.push(row);
+			break;
+		}
 
-			const ch = text[i];
-
-			if (ch === '"') {
+		while (true) {
+			if (i >= n) {
+				// Trailing tab left a dangling empty cell.
+				row.push("");
+			} else if (text[i] === '"') {
 				// Quoted cell
 				let cell = "";
 				i++; // skip opening quote
@@ -125,7 +155,7 @@ export function parseTSV(text: string): string[][] {
 				}
 				row.push(cell);
 				// After closing quote, expect tab, newline, or end
-				if (i < n && text[i] === "\t") {
+				if (i < n && text[i] === "	") {
 					i++;
 					continue;
 				}
@@ -134,11 +164,11 @@ export function parseTSV(text: string): string[][] {
 				// instead of repeatedly processing the same character forever.
 				if (i < n && text[i] !== "\r" && text[i] !== "\n") {
 					const lastCell = row.length - 1;
-					while (i < n && text[i] !== "\t" && text[i] !== "\r" && text[i] !== "\n") {
+					while (i < n && text[i] !== "	" && text[i] !== "\r" && text[i] !== "\n") {
 						row[lastCell] = row[lastCell]! + text[i];
 						i++;
 					}
-					if (i < n && text[i] === "\t") {
+					if (i < n && text[i] === "	") {
 						i++;
 						continue;
 					}
@@ -147,38 +177,65 @@ export function parseTSV(text: string): string[][] {
 			} else {
 				// Unquoted cell: read until tab or newline
 				let cell = "";
-				while (i < n && text[i] !== "\t" && text[i] !== "\n" && text[i] !== "\r") {
+				while (i < n && text[i] !== "	" && text[i] !== "\n" && text[i] !== "\r") {
 					cell += text[i];
 					i++;
 				}
 				row.push(cell);
-				if (i < n && text[i] === "\t") {
+				if (i < n && text[i] === "	") {
 					i++;
 					continue;
 				}
 			}
 
 			// At a newline or end of input
-			if (i < n) {
-				if (text[i] === "\r" && i + 1 < n && text[i + 1] === "\n") {
-					i += 2; // CRLF
-				} else if (text[i] === "\r" || text[i] === "\n") {
-					i += 1;
-				}
-			} else {
-				i++; // advance past end to exit outer while
+			if (i >= n) {
+				rows.push(row);
+				return rows;
 			}
-			break; // end of this row
-		}
-
-		if (row.length > 0) {
+			if (text[i] === "\r" && i + 1 < n && text[i + 1] === "\n") {
+				i += 2; // CRLF
+			} else {
+				i += 1; // LF or CR
+			}
 			rows.push(row);
-		} else {
-			break;
+			break; // end of this row
 		}
 	}
 
 	return rows;
+}
+
+/**
+ * Legacy TSV decoder kept for existing callers: empty input yields `[]` (so
+ * pasting an empty clipboard stays a no-op) while trailing newlines now yield
+ * a trailing `[""]` row (lossless).
+ *
+ * Accepts either a raw string or a `{ text }` result-shaped object as a
+ * temporary bridge: `readClipboard()` now resolves a result object, and
+ * passing it straight through keeps unmigrated call sites compiling and
+ * working until they switch to `readClipboardText()` or
+ * `decodeClipboardMatrix(result.text)`.
+ */
+export function parseTSV(text: string | { text: string }): string[][] {
+	const raw = typeof text === "string" ? text : text.text;
+	if (!raw) return [];
+	return parseTSVCore(raw);
+}
+
+/**
+ * Lossless clipboard decoder and inverse of {@link encodeClipboardMatrix}.
+ * Unlike the legacy {@link parseTSV} wrapper, empty input decodes to a
+ * single empty cell (`[[""]]`) instead of `[]`.
+ *
+ * Known asymmetry (documented choice): `encodeClipboardMatrix([])` is `""`,
+ * which decodes back to `[[""]]`, not `[]`. Callers that must distinguish an
+ * empty selection from a single empty cell should check matrix length before
+ * decoding instead of round-tripping through text.
+ */
+export function decodeClipboardMatrix(text: string): string[][] {
+	if (text === "") return [[""]];
+	return parseTSVCore(text);
 }
 
 export function makeEmptyRow(colCount: number): Row {
@@ -190,21 +247,44 @@ export function makeEmptyRow(colCount: number): Row {
 
 let inMemoryClipboard = "";
 
-export async function writeClipboard(text: string): Promise<void> {
+/** Result of {@link writeClipboard}. `fallback: true` is unused on the
+ * failure branch: the in-memory buffer unconditionally holds the text, so
+ * even `{ ok: false }` leaves the data pastable inside the plugin. */
+export type ClipboardWriteResult = { ok: true; fallback: boolean } | { ok: false; error: unknown };
+
+export async function writeClipboard(text: string): Promise<ClipboardWriteResult> {
 	inMemoryClipboard = text;
 	try {
 		await navigator.clipboard.writeText(text);
-	} catch {
-		// in-memory buffer is the fallback
+		return { ok: true, fallback: false };
+	} catch (error) {
+		// In-memory buffer is the fallback: it was already set above.
+		return { ok: false, error };
 	}
 }
 
-export async function readClipboard(): Promise<string> {
+/** Result of {@link readClipboard}. `fromFallback` is true when the system
+ * clipboard was unreadable and the text comes from the in-memory buffer. */
+export interface ClipboardReadResult {
+	text: string;
+	fromFallback: boolean;
+}
+
+export async function readClipboard(): Promise<ClipboardReadResult> {
 	try {
 		const text = await navigator.clipboard.readText();
 		inMemoryClipboard = text;
-		return text;
+		return { text, fromFallback: false };
 	} catch {
-		return inMemoryClipboard;
+		return { text: inMemoryClipboard, fromFallback: true };
 	}
+}
+
+/**
+ * Legacy wrapper returning just the clipboard text (the pre-F07
+ * `readClipboard` shape). New code should use {@link readClipboard} and its
+ * `fromFallback` flag directly.
+ */
+export async function readClipboardText(): Promise<string> {
+	return (await readClipboard()).text;
 }

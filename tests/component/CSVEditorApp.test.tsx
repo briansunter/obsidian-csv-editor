@@ -1042,11 +1042,12 @@ describe("mobile toolbar", () => {
 		fireEvent.click(screen.getByText("Copy"));
 	});
 
-	it("mobile Cut works", () => {
+	it("mobile Cut works", async () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 0));
 		fireEvent.click(screen.getByText("Cut"));
-		expect(rdgProps.rows[0].col0).toBe("");
+		// Cut awaits the clipboard write before clearing (cut safety), so flush async work.
+		await waitFor(() => expect(rdgProps.rows[0].col0).toBe(""));
 	});
 
 	it("mobile Paste works (empty clipboard, no-op)", () => {
