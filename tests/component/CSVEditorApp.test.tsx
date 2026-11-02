@@ -176,6 +176,47 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("column sheet tabs", () => {
+	it("filters any column and saves edits to the original rows, including empty values", async () => {
+		const { user, onSave } = renderApp({ initialData: "Name,Group,Note\nA,x,one\nB,y,two\nC,x,three\nD,,four" });
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+		await user.click(screen.getByRole("button", { name: "x" }));
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["A", "C"]);
+		act(() => {
+			const visible = [...rdgProps.rows];
+			visible[1] = { ...visible[1], col2: "changed" };
+			rdgProps.onRowsChange(visible, { indexes: [1], column: { idx: 2 } });
+		});
+		await user.click(screen.getByRole("button", { name: "(empty)" }));
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["D"]);
+		await user.click(screen.getByRole("button", { name: "All" }));
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["A", "B", "C", "D"]);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Group,Note\nA,x,one\nB,y,two\nC,x,changed\nD,,four"));
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "0");
+		await user.click(screen.getByRole("button", { name: "B" }));
+		expect(rdgProps.rows.map((row: any) => row.col1)).toEqual(["y"]);
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "");
+		expect(rdgProps.rows).toHaveLength(4);
+	});
+
+	it("updates tabs when a grouping value changes and creates rows in the active group", async () => {
+		const { user } = renderApp({ initialData: "Name,Group\nA,x\nB,y" });
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+		await user.click(screen.getByRole("button", { name: "x" }));
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		expect(rdgProps.rows.map((row: any) => row.col1)).toEqual(["x", "x"]);
+		act(() => {
+			const visible = [...rdgProps.rows];
+			visible[0] = { ...visible[0], col1: "z" };
+			rdgProps.onRowsChange(visible, { indexes: [0], column: { idx: 1 } });
+		});
+		expect(rdgProps.rows).toHaveLength(1);
+		await user.click(screen.getByRole("button", { name: "z" }));
+		expect(rdgProps.rows[0].col0).toBe("A");
+	});
+});
+
 // ─── Toolbar rendering ────────────────────────────────────────────────────────
 
 describe("toolbar buttons", () => {

@@ -158,6 +158,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		parsedCSV.rows.map((row) => createRow(row, initialColumnCount)),
 	);
 	const [sortColumns, setSortColumns] = useState<SortColumn[]>([]);
+	const [tabColumn, setTabColumn] = useState<number | null>(null);
+	// null means All; the empty string remains a distinct, selectable value.
+	const [tabValue, setTabValue] = useState<string | null>(null);
 	const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 	const [selectionRange, setSelectionRange] = useState<SelectionRange | null>(null);
 	const [headerEditor, setHeaderEditor] = useState<HeaderEditorState | null>(null);
@@ -219,12 +222,25 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			}),
 	);
 
+	const tabValues = useMemo(() => tabColumn === null ? [] :
+		Array.from(new Set(rows.map((row) => row[`col${tabColumn}`] ?? ""))), [rows, tabColumn]);
+	const activeTabValue = tabColumn !== null && tabValue !== null && tabValues.includes(tabValue) ? tabValue : null;
+	useEffect(() => {
+		if (tabValue !== null && activeTabValue === null) {
+			// eslint-disable-next-line react-hooks/set-state-in-effect
+			setTabValue(null);
+		}
+	}, [activeTabValue, tabValue]);
+
 	const sortedRows = useMemo(() => {
+		const visibleRows = tabColumn !== null && activeTabValue !== null
+			? rows.filter((row) => (row[`col${tabColumn}`] ?? "") === activeTabValue)
+			: rows;
 		if (sortColumns.length === 0) {
-			return rows;
+			return visibleRows;
 		}
 
-		return [...rows].sort((a, b) => {
+		return [...visibleRows].sort((a, b) => {
 			for (const sort of sortColumns) {
 				const aVal = a[sort.columnKey] ?? "";
 				const bVal = b[sort.columnKey] ?? "";
@@ -236,7 +252,21 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 			return 0;
 		});
-	}, [rows, sortColumns]);
+	}, [rows, sortColumns, tabColumn, activeTabValue]);
+
+	const changeTab = useCallback((value: string | null) => {
+		clearRangeSelection();
+		setContextMenu(null);
+		setHasCellSelected(false);
+		currentCellPosition.current = { idx: 0, rowIdx: 0 };
+		setTabValue(value);
+	}, [clearRangeSelection]);
+
+	const makeTabRow = useCallback((columnCount: number) => {
+		const row = makeEmptyRow(columnCount);
+		if (tabColumn !== null && activeTabValue !== null) row[`col${tabColumn}`] = activeTabValue;
+		return row;
+	}, [tabColumn, activeTabValue]);
 
 	const rowSourceIndexById = useMemo(() => {
 		const indexById = new Map<string, number>();
@@ -410,7 +440,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const appendRow = useCallback(() => {
 		const creatingFirstColumn = columns.length === 0;
 		const nextColumns = columns.length > 0 ? columns : [makeCol(0)];
-		const nextRows = [...rows, makeEmptyRow(nextColumns.length)];
+		const nextRows = [...rows, makeTabRow(nextColumns.length)];
 		// Creating the first column on an empty header-mode file starts the header line.
 		const nextHeaderFC = creatingFirstColumn && firstRowIsHeader ? nextColumns.length : headerFieldCount;
 
@@ -418,12 +448,12 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		applyGridState(nextRows, nextColumns, sortColumns.length > 0, nextHeaderFC);
 		setContextMenu(null);
 
-		const rowIdx = nextRows.length - 1;
+		const rowIdx = sortedRows.length;
 		currentCellPosition.current = { idx: 0, rowIdx };
 		requestAnimationFrame(() => {
 			gridRef.current?.selectCell({ idx: 0, rowIdx }, { shouldFocusCell: true, enableEditor: true });
 		});
-	}, [applyGridState, clearRangeSelection, columns, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns.length]);
+	}, [applyGridState, clearRangeSelection, columns, firstRowIsHeader, headerFieldCount, makeCol, makeTabRow, rows, sortColumns.length, sortedRows.length]);
 
 	const selectGridCell = useCallback((position: Position, enableEditor = false) => {
 		currentCellPosition.current = position;
@@ -615,15 +645,6 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				[ROW_FIELD_COUNT_KEY]: String(Math.max(getRowFieldCount(row), editedColIdx + 1)),
 			});
 
-			if (sortColumns.length === 0) {
-				const nextRows = nextVisibleRows.map((row, idx) =>
-					data.indexes.includes(idx) ? extendsFieldCount(row) : row,
-				);
-				setRows(nextRows);
-				triggerSave(nextRows);
-				return;
-			}
-
 			const nextRows = [...rows];
 			for (const visibleRowIdx of data.indexes) {
 				const updatedRow = nextVisibleRows[visibleRowIdx];
@@ -722,6 +743,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	 */
 	const restoreSnapshot = useCallback(
 		(snapshot: GridSnapshot) => {
+			// Column positions may differ across structural undo/redo snapshots.
+			setTabColumn(null);
+			setTabValue(null);
 			const restoredColumns: CSVColumn[] = snapshot.columns.map((sc, index) =>
 				makeColumn(index, sc.headerValue, allowColumnResize),
 			);
@@ -1232,19 +1256,19 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		if (sourceIndex === -1) return;
 
 		const nextRows = [...rows];
-		nextRows.splice(sourceIndex, 0, makeEmptyRow(columns.length));
+		nextRows.splice(sourceIndex, 0, makeTabRow(columns.length));
 
 		clearRangeSelection();
 		applyGridState(nextRows, columns, sortColumns.length > 0);
 		setContextMenu(null);
-		currentCellPosition.current = { idx: pos.colIdx, rowIdx: sourceIndex };
+		currentCellPosition.current = { idx: pos.colIdx, rowIdx: pos.rowIdx };
 		requestAnimationFrame(() => {
 			gridRef.current?.selectCell(
-				{ idx: pos.colIdx, rowIdx: sourceIndex },
+				{ idx: pos.colIdx, rowIdx: pos.rowIdx },
 				{ shouldFocusCell: true, enableEditor: true },
 			);
 		});
-	}, [applyGridState, clearRangeSelection, columns, contextMenu, getSourceRowIndex, rows, sortColumns.length]);
+	}, [applyGridState, clearRangeSelection, columns, contextMenu, getSourceRowIndex, makeTabRow, rows, sortColumns.length]);
 
 	const insertRowBelow = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1259,19 +1283,19 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 		const insertIndex = sourceIndex + 1;
 		const nextRows = [...rows];
-		nextRows.splice(insertIndex, 0, makeEmptyRow(columns.length));
+		nextRows.splice(insertIndex, 0, makeTabRow(columns.length));
 
 		clearRangeSelection();
 		applyGridState(nextRows, columns, sortColumns.length > 0);
 		setContextMenu(null);
-		currentCellPosition.current = { idx: pos.colIdx, rowIdx: insertIndex };
+		currentCellPosition.current = { idx: pos.colIdx, rowIdx: pos.rowIdx + 1 };
 		requestAnimationFrame(() => {
 			gridRef.current?.selectCell(
-				{ idx: pos.colIdx, rowIdx: insertIndex },
+				{ idx: pos.colIdx, rowIdx: pos.rowIdx + 1 },
 				{ shouldFocusCell: true, enableEditor: true },
 			);
 		});
-	}, [applyGridState, clearRangeSelection, columns, contextMenu, getSourceRowIndex, rows, sortColumns.length]);
+	}, [applyGridState, clearRangeSelection, columns, contextMenu, getSourceRowIndex, makeTabRow, rows, sortColumns.length]);
 
 	const deleteRow = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1305,6 +1329,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		};
 
 		const insertIdx = pos.colIdx;
+		setTabColumn((current) => current !== null && current >= insertIdx ? current + 1 : current);
 		const nextColumns = Array.from({ length: columns.length + 1 }, (_, index) => {
 			if (index < insertIdx) return makeCol(index, columns[index]?.headerValue ?? "");
 			if (index === insertIdx) return makeCol(index);
@@ -1364,6 +1389,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		};
 
 		const insertIdx = pos.colIdx + 1;
+		setTabColumn((current) => current !== null && current >= insertIdx ? current + 1 : current);
 		const nextColumns = Array.from({ length: columns.length + 1 }, (_, index) => {
 			if (index < insertIdx) return makeCol(index, columns[index]?.headerValue ?? "");
 			if (index === insertIdx) return makeCol(index);
@@ -1424,6 +1450,12 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		if (columns.length <= 1) return;
 
 		const deletedIdx = pos.colIdx;
+		if (tabColumn === deletedIdx) {
+			setTabColumn(null);
+			setTabValue(null);
+		} else if (tabColumn !== null && tabColumn > deletedIdx) {
+			setTabColumn(tabColumn - 1);
+		}
 		const nextColumns = columns
 			.filter((_, index) => index !== deletedIdx)
 			.map((column, index) => makeCol(index, column.headerValue));
@@ -1478,7 +1510,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			triggerSave,
 		);
 		setContextMenu(null);
-	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns, triggerSave]);
+	}, [clearRangeSelection, columnWidths, columns, commit, contextMenu, firstRowIsHeader, headerFieldCount, makeCol, rows, sortColumns, tabColumn, triggerSave]);
 
 	const clearCell = useCallback(() => {
 		const pos = contextMenu ?? {
@@ -1775,6 +1807,16 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					>
 						Rename column
 					</button>
+					<label>
+						Tabs from column{" "}
+						<select aria-label="Tabs from column" value={tabColumn === null ? "" : String(tabColumn)} disabled={columns.length === 0} onChange={(event) => {
+							setTabColumn(event.target.value === "" ? null : Number(event.target.value));
+							changeTab(null);
+						}}>
+							<option value="">Off</option>
+							{columns.map((column, index) => <option key={column.key} value={index}>{column.name} ({index + 1})</option>)}
+						</select>
+					</label>
 				</div>
 				<button
 					type="button"
@@ -1886,6 +1928,14 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 						: {})}
 				/>
 			</div>
+			{tabColumn !== null && (
+				<div className="csv-sheet-tabs" role="group" aria-label="Sheet tabs">
+					<button type="button" className={activeTabValue === null ? "is-active" : ""} aria-pressed={activeTabValue === null} onClick={() => changeTab(null)}>All</button>
+					{tabValues.map((value) => (
+						<button key={value} type="button" className={activeTabValue === value ? "is-active" : ""} aria-pressed={activeTabValue === value} onClick={() => changeTab(value)}>{value === "" ? "(empty)" : value}</button>
+					))}
+				</div>
+			)}
 			{contextMenu &&
 				createPortal(
 					<div className="csv-context-menu" role="menu" style={{ left: menuX, top: menuY }}>

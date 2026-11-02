@@ -31,6 +31,19 @@ afterEach(() => {
 	cleanup();
 });
 
+it("filters the real grid using bottom sheet tabs", async () => {
+	const { user, container } = renderApp({ initialData: "Name,Group\nAlice,x\nBob,y\nCarol,x" });
+	await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+	const strip = screen.getByRole("group", { name: "Sheet tabs" });
+	expect(container.querySelector(".csv-editor-grid")?.nextElementSibling).toBe(strip);
+	await user.click(screen.getByRole("button", { name: "y" }));
+	await waitFor(() => expect(screen.queryByText("Alice")).not.toBeInTheDocument());
+	expect(screen.getByText("Bob")).toBeInTheDocument();
+	expect(screen.getByRole("button", { name: "y" })).toHaveAttribute("aria-pressed", "true");
+	await user.click(screen.getByRole("button", { name: "All" }));
+	await waitFor(() => expect(screen.getByText("Alice")).toBeInTheDocument());
+});
+
 // ─── Toolbar rendering ────────────────────────────────────────────────────────
 
 describe("toolbar", () => {
