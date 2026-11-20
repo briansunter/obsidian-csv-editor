@@ -29,12 +29,9 @@ jobs:
             - run: bunx playwright install --with-deps chromium
             - run: bun run test:browser
             # Collect browser failure artifacts for debugging flakes
-            - name: Upload browser failure artifacts
+            - name: Report browser failure artifacts
               if: failure()
-              uses: actions/upload-artifact@v4
-              with:
-                  name: browser-test-results
-                  path: |
-                      test-results/
-                      playwright-report/
-                  if-no-files-found: ignore
+              run: |
+                  echo "::group::Browser failure evidence"
+                  find test-results playwright-report -type f 2>/dev/null | head -50 || true
+                  echo "::endgroup::"
