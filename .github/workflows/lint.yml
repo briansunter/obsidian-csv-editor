@@ -8,7 +8,8 @@ on:
 
 jobs:
     build:
-        runs-on: ubuntu-latest
+        # Playwright 1.60 in bun.lock provides Chromium dependencies for Ubuntu 24.04.
+        runs-on: ubuntu-24.04
 
         steps:
             - uses: actions/checkout@v4
@@ -26,7 +27,7 @@ jobs:
             # (test:coverage runs the same suite as test:unit plus thresholds)
             - run: bun run test:coverage
             # Browser suite needs a Chromium binary; install it reproducibly
-            - run: bunx playwright install --with-deps chromium
+            - run: bunx playwright install --with-deps --only-shell chromium
             - run: bun run test:browser
             # Collect browser failure artifacts for debugging flakes
             - name: Report browser failure artifacts
