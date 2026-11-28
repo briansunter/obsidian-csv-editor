@@ -577,6 +577,11 @@ describe("parseCSVWithDiagnostics", () => {
 		expect(result.diagnostics).toEqual([]);
 	});
 
+	it.each(["\n", "\r\n", "\r"])("resets closing-quote state at each field and record boundary (%j)", (eol) => {
+		const raw = ['"Name",Group,"Note"', 'Alice,"x","two ""words"""', '"Bob",y,ok'].join(eol);
+		expect(parseCSVWithDiagnostics(raw, ",").diagnostics).toEqual([]);
+	});
+
 	it("detects an unterminated quoted field", () => {
 		const result = parseCSVWithDiagnostics('"abc,def', ",");
 		expect(result.headers).toEqual(["abc,def"]);

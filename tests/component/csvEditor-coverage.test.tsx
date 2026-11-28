@@ -585,7 +585,7 @@ describe("paste aborts when the destination column identity is gone", () => {
 		fireEvent.keyDown(cell(0, 2), { key: "v", ctrlKey: true });
 
 		// Delete the destination column before the clipboard resolves.
-		// destColKey col2 no longer exists and no unique header match → abort.
+		// Its column ID no longer exists, so the paste must abort.
 		fireEvent.contextMenu(cell(0, 2));
 		fireEvent.click(screen.getByText("Delete column"));
 		expect(rdgProps.columns).toHaveLength(2);
@@ -989,7 +989,7 @@ describe("diagnostics banner", () => {
 		);
 		const alert = screen.getByRole("alert");
 		expect(alert.textContent).toMatch(/formatting issue/);
-		expect(alert.textContent).toMatch(/Record/);
+		expect(alert.textContent).toMatch(/Record 2, field 1/);
 		await user.click(screen.getByRole("button", { name: "Dismiss" }));
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
@@ -1132,10 +1132,10 @@ describe("live allowColumnResize", () => {
 	});
 });
 
-// ─── Paste identity: unique-header match vs ambiguous abort ─────────────────
+// ─── Paste identity across column edits ─────────────────
 
 describe("paste destination identity across structural changes", () => {
-	it("resolves the destination by unique header match after a column insert", async () => {
+	it("follows the destination column after a column insert", async () => {
 		const { onSave } = renderApp({ autoSave: false });
 		let resolveRead!: (v: unknown) => void;
 		clipboardMocks.readClipboard.mockImplementation(
@@ -1146,8 +1146,7 @@ describe("paste destination identity across structural changes", () => {
 		fireEvent.mouseDown(cell(0, 1));
 		fireEvent.keyDown(cell(0, 1), { key: "v", ctrlKey: true });
 
-		// Insert left of col 0: keys shift, so col1 no longer holds "Age",
-		// but "Age" still matches exactly one column (now at index 2).
+		// Inserting on the left moves the target column to index 2.
 		fireEvent.contextMenu(cell(0, 0));
 		fireEvent.click(screen.getByText("Insert column left"));
 		expect(rdgProps.columns).toHaveLength(4);
@@ -1166,7 +1165,7 @@ describe("paste destination identity across structural changes", () => {
 		expect(onSave).not.toHaveBeenCalled();
 	});
 
-	it("aborts when the header match is ambiguous after a column insert", async () => {
+	it("follows the original column when another column has the same name", async () => {
 		const user = userEvent.setup();
 		const { onSave } = renderApp({ autoSave: false });
 
@@ -1187,8 +1186,7 @@ describe("paste destination identity across structural changes", () => {
 		fireEvent.mouseDown(cell(0, 1));
 		fireEvent.keyDown(cell(0, 1), { key: "v", ctrlKey: true });
 
-		// Insert left of col 0: col1 no longer holds "Age" and "Age" now
-		// matches two columns → ambiguous → abort with no partial write.
+		// The two Age columns both shift right. The paste follows the first.
 		fireEvent.contextMenu(cell(0, 0));
 		fireEvent.click(screen.getByText("Insert column left"));
 		expect(rdgProps.columns).toHaveLength(4);
@@ -1201,8 +1199,7 @@ describe("paste destination identity across structural changes", () => {
 		});
 		await flushAsync();
 
-		expect(JSON.stringify(rdgProps.rows)).not.toContain("P");
-		expect(JSON.stringify(rdgProps.rows)).not.toContain("\"Q\"");
+		expect(rdgProps.rows[0]).toMatchObject({ col0: "", col1: "Alice", col2: "P", col3: "Q" });
 		expect(onSave).not.toHaveBeenCalled();
 	});
 
@@ -2134,4 +2131,49 @@ describe("unmount with failing clipboard continuations", () => {
 		});
 		expect(onSave).not.toHaveBeenCalled();
 	});
+});
+
+it("a delayed cut clears the original column even when the adjacent cell has the same value", async () => {
+	renderApp({ initialData: "Group,Name\nsame,same", autoSave: false });
+	let finish!: (result: unknown) => void;
+	clipboardMocks.writeClipboard.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+	fireEvent.keyDown(cell(0, 1), { key: "x", ctrlKey: true });
+	fireEvent.contextMenu(cell(0, 0));
+	fireEvent.click(screen.getByRole("menuitem", { name: "Insert column left" }));
+	await act(async () => finish({ ok: true }));
+	expect(rdgProps.rows[0]).toMatchObject({ col0: "", col1: "same", col2: "" });
+});
+
+it("supports Home, End and wraparound in the cell menu", async () => {
+	const user = userEvent.setup();
+	renderApp();
+	fireEvent.contextMenu(cell(0, 0));
+	await user.keyboard("{End}{ArrowDown}");
+	expect(screen.getByRole("menuitem", { name: "Insert row above" })).toHaveFocus();
+	await user.keyboard("{ArrowUp}");
+	expect(screen.getByRole("menuitem", { name: "Paste" })).toHaveFocus();
+	await user.keyboard("{Home}{ArrowDown}");
+	expect(screen.getByRole("menuitem", { name: "Insert row below" })).toHaveFocus();
+});
+
+it("cycles focus through rename actions and restores the opener after Escape", async () => {
+	const user = userEvent.setup();
+	renderApp();
+	const opener = screen.getByRole("button", { name: "Rename column" });
+	await user.click(opener);
+	const input = screen.getByRole("textbox");
+	await user.tab({ shift: true });
+	expect(screen.getByRole("dialog").querySelector('button[type="submit"]')).toHaveFocus();
+	await user.tab();
+	expect(input).toHaveFocus();
+	await user.keyboard("{Escape}");
+	expect(opener).toHaveFocus();
+});
+
+it("opens the keyboard cell menu on the selected row", async () => {
+	renderApp();
+	fireEvent.keyDown(cell(1, 0), { key: "F10", shiftKey: true });
+	fireEvent.click(screen.getByRole("menuitem", { name: "Clear cell" }));
+	expect(cell(1, 0)).toBeEmptyDOMElement();
+	expect(cell(0, 0)).toHaveTextContent("Alice");
 });

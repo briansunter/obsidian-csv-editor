@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "../../styles.css";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import CSVEditorApp from "../../src/CSVEditorApp";
 
 const CSV_3COL = "Name,Age,City\nAlice,30,NYC\nBob,25,LA";
@@ -245,17 +246,14 @@ describe("header rename dialog", () => {
 describe("context menu", () => {
 	async function openContextMenu() {
 		const cells = await screen.findAllByRole("gridcell");
-		if (cells.length === 0) return null;
 		const cell = cells[0]!;
 		fireEvent.contextMenu(cell);
-		return cell;
 	}
 
 	it("shows context menu items after right-clicking a cell", async () => {
 		renderApp();
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert row above")).toBeInTheDocument());
 		expect(screen.getByText("Insert row below")).toBeInTheDocument();
 		expect(screen.getByText("Delete row")).toBeInTheDocument();
@@ -270,18 +268,16 @@ describe("context menu", () => {
 	it("hides context menu after clicking elsewhere", async () => {
 		renderApp();
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert row above")).toBeInTheDocument());
-		document.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		fireEvent.click(document.body);
 		await waitFor(() => expect(screen.queryByText("Insert row above")).not.toBeInTheDocument());
 	});
 
 	it("inserts a row above via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert row above")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Insert row above"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -293,8 +289,7 @@ describe("context menu", () => {
 	it("inserts a row below via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert row below")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Insert row below"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -309,8 +304,7 @@ describe("context menu", () => {
 			autoSaveDelay: 0,
 		});
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Delete row")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Delete row"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -321,8 +315,7 @@ describe("context menu", () => {
 	it("Delete row is disabled when only one row exists", async () => {
 		renderApp({ initialData: "Name,Age\nAlice,30" });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Delete row")).toBeInTheDocument());
 		expect(screen.getByText("Delete row").closest("button")).toBeDisabled();
 	});
@@ -330,8 +323,7 @@ describe("context menu", () => {
 	it("inserts a column left via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert column left")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Insert column left"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -342,8 +334,7 @@ describe("context menu", () => {
 	it("inserts a column right via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Insert column right")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Insert column right"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -354,8 +345,7 @@ describe("context menu", () => {
 	it("deletes a column via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Delete column")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Delete column"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -366,8 +356,7 @@ describe("context menu", () => {
 	it("Delete column is disabled when only one column exists", async () => {
 		renderApp({ initialData: "Name\nAlice\nBob" });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Delete column")).toBeInTheDocument());
 		expect(screen.getByText("Delete column").closest("button")).toBeDisabled();
 	});
@@ -375,8 +364,7 @@ describe("context menu", () => {
 	it("clears a cell via context menu", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Clear cell")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Clear cell"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -387,8 +375,7 @@ describe("context menu", () => {
 	it("copies cell value via context menu Copy", async () => {
 		renderApp();
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Copy")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Copy"));
 		// Just verify it doesn't throw and the menu closes
@@ -398,8 +385,7 @@ describe("context menu", () => {
 	it("cuts cell value via context menu Cut", async () => {
 		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Cut")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Cut"));
 		await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -408,8 +394,7 @@ describe("context menu", () => {
 	it("pastes via context menu Paste", async () => {
 		renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cell = await openContextMenu();
-		if (!cell) return;
+		await openContextMenu();
 		await waitFor(() => expect(screen.getByText("Paste")).toBeInTheDocument());
 		fireEvent.click(screen.getByText("Paste"));
 		await waitFor(() => expect(screen.queryByText("Insert row above")).not.toBeInTheDocument());
@@ -523,7 +508,7 @@ describe("keyboard navigation (view mode)", () => {
 // ─── Auto-save timing ─────────────────────────────────────────────────────────
 
 describe("autoSave timing", () => {
-	it("schedules save after delay when autoSave is on and a row is added", () => {
+	it("schedules save after delay when autoSave is on and a row is added", async () => {
 		vi.useFakeTimers();
 		const onSave = vi.fn().mockResolvedValue(undefined);
 
@@ -543,10 +528,78 @@ describe("autoSave timing", () => {
 		// Use fireEvent (not userEvent) to avoid userEvent+fakeTimers interaction in browser mode
 		fireEvent.click(screen.getByRole("button", { name: "Add row" }));
 		expect(onSave).not.toHaveBeenCalled();
-		// Advance fake timers synchronously — the setTimeout callback fires, onSave is called
-		vi.advanceTimersByTime(600);
+		// Let the debounce and the resulting save settle together.
+		await act(() => vi.advanceTimersByTimeAsync(600));
 		expect(onSave).toHaveBeenCalled();
 		cleanup();
 		vi.useRealTimers();
 	});
+});
+
+it("keeps cell actions within the viewport and supports keyboard navigation", async () => {
+	const { user } = renderApp({ initialData: "Name\nAlice" });
+	const cell = await screen.findByRole("gridcell", { name: "Alice" });
+	fireEvent.contextMenu(cell, { clientX: window.innerWidth - 1, clientY: window.innerHeight - 1 });
+	const menu = screen.getByRole("menu");
+	const bounds = menu.getBoundingClientRect();
+	expect(bounds.right).toBeLessThanOrEqual(window.innerWidth + 1);
+	expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+	expect(screen.getByRole("menuitem", { name: "Insert row above" })).toHaveFocus();
+	await user.keyboard("{ArrowUp}");
+	expect(screen.getByRole("menuitem", { name: "Paste" })).toHaveFocus();
+	await user.keyboard("{Home}{ArrowDown}{ArrowDown}");
+	expect(screen.getByRole("menuitem", { name: "Insert column left" })).toHaveFocus();
+	await user.keyboard("{End}{Escape}");
+	expect(screen.queryByRole("menu")).toBeNull();
+	expect(cell).toHaveFocus();
+});
+
+it("keeps rename focus inside the dialog and returns it to the toolbar", async () => {
+	const { user } = renderApp({ initialData: "Header only" });
+	const button = screen.getByRole("button", { name: "Rename column" });
+	await user.click(button);
+	const input = screen.getByRole("textbox");
+	expect(input).toHaveFocus();
+	await user.tab({ shift: true });
+	expect(screen.getByRole("dialog").querySelector('button[type="submit"]')).toHaveFocus();
+	await user.tab();
+	expect(input).toHaveFocus();
+	await user.keyboard("{Escape}");
+	expect(button).toHaveFocus();
+});
+
+it("opens the cell menu with Shift+F10 at the focused cell", async () => {
+	const { user } = renderApp();
+	const selected = await screen.findByRole("gridcell", { name: "Alice" });
+	await user.click(selected);
+	await user.keyboard("{Shift>}{F10}{/Shift}");
+	expect(screen.getByRole("menuitem", { name: "Insert row above" })).toHaveFocus();
+	await user.keyboard("{Escape}");
+	expect(selected).toHaveFocus();
+});
+
+it("edits the inserted row when inserting in a filtered and sorted sheet", async () => {
+	const { user, onSave } = renderApp({ initialData: "Name,Group\nZoe,x\nHidden,y\nAmy,x" });
+	await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+	await user.click(screen.getByRole("button", { name: "x" }));
+	await user.click(screen.getByRole("columnheader", { name: "Name" }));
+	fireEvent.contextMenu(screen.getByRole("gridcell", { name: "Amy" }));
+	await user.click(screen.getByRole("menuitem", { name: "Insert row below" }));
+	const input = await screen.findByRole("textbox");
+	expect(input).toHaveValue("");
+	await user.type(input, "New");
+	await user.keyboard("{Tab}");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	expect(onSave).toHaveBeenLastCalledWith("Name,Group\nZoe,x\nHidden,y\nAmy,x\nNew,x");
+});
+
+it("keeps toolbar controls inside a narrow pane with long column names", async () => {
+	const { container } = renderApp({ initialData: `Name,${"Long column ".repeat(20)}\nAlice,x` });
+	const pane = container.firstElementChild as HTMLElement;
+	pane.style.width = "280px";
+	const toolbar = screen.getByRole("group", { name: "Table actions" });
+	await waitFor(() => expect(toolbar.getBoundingClientRect().width).toBeLessThanOrEqual(280));
+	for (const control of Array.from(toolbar.querySelectorAll("button, select"))) {
+		expect(control.getBoundingClientRect().right).toBeLessThanOrEqual(pane.getBoundingClientRect().right + 1);
+	}
 });

@@ -12,7 +12,7 @@ import { createRow } from "../../src/clipboardUtils";
 function makeSnapshot(label: string): GridSnapshot {
 	return {
 		rows: [createRow([label])],
-		columns: [{ key: "col0", name: label, headerValue: label }],
+		columns: [{ id: Symbol(), key: "col0", name: label, headerValue: label }],
 		sortColumns: [],
 	};
 }
@@ -20,7 +20,7 @@ function makeSnapshot(label: string): GridSnapshot {
 function makeSnapshotWithWidths(label: string, widths: Map<string, { type: "resized" | "measured"; width: number }>): GridSnapshot {
 	return {
 		rows: [createRow([label])],
-		columns: [{ key: "col0", name: label, headerValue: label }],
+		columns: [{ id: Symbol(), key: "col0", name: label, headerValue: label }],
 		sortColumns: [],
 		columnWidths: widths,
 	};

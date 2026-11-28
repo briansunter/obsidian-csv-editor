@@ -17,8 +17,8 @@ CSV Editor plugin styles
 .csv-editor-toolbar {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
+	flex-wrap: wrap;
+	gap: 6px 12px;
 	padding: 8px 12px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
@@ -26,6 +26,9 @@ CSV Editor plugin styles
 
 .csv-editor-actions {
 	display: flex;
+	flex: 1 1 auto;
+	min-width: 0;
+	align-items: center;
 	flex-wrap: wrap;
 	gap: 8px;
 }
@@ -47,6 +50,68 @@ CSV Editor plugin styles
 .csv-editor-toolbar button:disabled {
 	opacity: 0.5;
 	cursor: default;
+}
+
+.csv-group-control {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+.csv-group-control select {
+	min-width: 0;
+	max-width: 12em;
+}
+
+.csv-editor-toolbar .csv-save-button {
+	margin-inline-start: auto;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.csv-editor-toolbar .csv-save-button:hover:not(:disabled) {
+	background: var(--interactive-accent-hover);
+}
+
+.csv-grid-summary {
+	display: flex;
+	gap: 12px;
+	padding: 4px 12px;
+	border-top: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	font-variant-numeric: tabular-nums;
+}
+
+.csv-save-status {
+	margin-inline-start: auto;
+}
+
+.csv-editor-container [role="alert"] {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 8px 12px;
+	border-inline-start: 3px solid var(--text-warning);
+	background: var(--background-secondary);
+}
+
+.csv-editor-container [role="alert"] > span {
+	flex: 1 1 16em;
+	overflow-wrap: anywhere;
+}
+
+.csv-editor-container .csv-save-error,
+.csv-editor-container .csv-clipboard-error {
+	border-inline-start-color: var(--text-error);
+}
+
+.csv-editor-container .csv-recovery-notice {
+	border-inline-start-color: var(--interactive-accent);
 }
 
 .csv-editor-grid {
@@ -201,6 +266,11 @@ CSV Editor plugin styles
 /* Context menu */
 .csv-context-menu {
 	position: fixed;
+	top: 0;
+	left: 0;
+	box-sizing: border-box;
+	max-height: 100vh;
+	overflow-y: auto;
 	z-index: 100;
 	background: var(--background-secondary);
 	border: 1px solid var(--background-modifier-border);
@@ -222,6 +292,7 @@ CSV Editor plugin styles
 	cursor: pointer;
 }
 
+.csv-context-menu button:focus-visible,
 .csv-context-menu button:hover:not(:disabled),
 .csv-context-menu button:active:not(:disabled) {
 	background: var(--background-modifier-hover);
@@ -723,5 +794,3 @@ CSV Editor plugin styles
 		--rdg-row-hover-background-color: var(--rdg-background-color);
 	}
 }
-
-/*# sourceMappingURL=styles.css.map*/

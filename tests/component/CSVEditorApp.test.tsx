@@ -1134,7 +1134,7 @@ describe("paste into rows beyond existing grid", () => {
 		};
 		act(() => {
 			rdgProps.onCellKeyDown?.(
-				{ row: rdgProps.rows[0], column: rdgProps.columns[0], rowIdx: 0, mode: "SELECT" },
+				{ row: rdgProps.rows[0], column: { ...rdgProps.columns[0], idx: 0 }, rowIdx: 0, mode: "SELECT" },
 				fakeEvent,
 			);
 		});
@@ -1208,7 +1208,7 @@ describe("paste grid wider than existing columns", () => {
 		};
 		act(() => {
 			rdgProps.onCellKeyDown?.(
-				{ row: rdgProps.rows[0], column: rdgProps.columns[0], rowIdx: 0, mode: "SELECT" },
+				{ row: rdgProps.rows[0], column: { ...rdgProps.columns[0], idx: 0 }, rowIdx: 0, mode: "SELECT" },
 				fakeEvent,
 			);
 		});
@@ -1602,5 +1602,19 @@ describe("shift+arrow selection extends past anchor (BUG 2 fix)", () => {
 			rowIdx: 0,
 		});
 		expect(typeof result).not.toBe("string");
+	});
+});
+
+describe("headerless column persistence", () => {
+	it.each([
+		["a,b\nshort", "a,b,\nshort"],
+		["", '""'],
+	])("retains an appended column after saving %j", async (initialData, expected) => {
+		const { user, onSave } = renderApp({ initialData, firstRowIsHeader: false });
+		await user.click(screen.getByRole("button", { name: "Add column" }));
+		expect(screen.getByRole("status")).toHaveTextContent("Unsaved changes");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(onSave).toHaveBeenLastCalledWith(expected);
+		await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
 	});
 });

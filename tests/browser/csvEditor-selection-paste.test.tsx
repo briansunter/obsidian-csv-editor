@@ -1,3 +1,4 @@
+import "../../styles.css";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
@@ -135,4 +136,22 @@ describe("selection rectangle + clipboard (strengthened)", () => {
 		expect(document.body.textContent).not.toContain("P");
 		expect(onSave).not.toHaveBeenCalled();
 	});
+});
+
+it("extends the active sheet on paste and preserves its filter across undo and redo", async () => {
+	const { user, onSave } = renderApp({ initialData: "Group,Name\nx,A\ny,B" });
+	await user.selectOptions(screen.getByLabelText("Tabs from column"), "0");
+	await user.click(screen.getByRole("button", { name: "x" }));
+	mockClipboard("first\nsecond");
+	await user.click(screen.getByRole("gridcell", { name: "A" }));
+	const grid = screen.getByRole("grid", { name: "CSV table" });
+	fireEvent.keyDown(grid, { key: "v", ctrlKey: true });
+	await screen.findByRole("gridcell", { name: "second" });
+	expect(screen.getByRole("status")).toHaveTextContent("2 of 3 rows");
+	fireEvent.keyDown(grid, { key: "z", ctrlKey: true });
+	expect(screen.getByRole("status")).toHaveTextContent("1 of 2 rows");
+	fireEvent.keyDown(grid, { key: "z", ctrlKey: true, shiftKey: true });
+	expect(screen.getByRole("button", { name: "x" })).toHaveAttribute("aria-pressed", "true");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	expect(onSave).toHaveBeenLastCalledWith("Group,Name\nx,first\ny,B\nx,second");
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile } from "obsidian";
-import { CSVEditorView, readPersistedRecovery } from "../../src/csvView";
+import { CSVEditorView, readPersistedRecovery, recoveryStorageKey } from "../../src/csvView";
 import CSVEditorPlugin from "../../src/main";
 import type { SaveCoordinator } from "../../src/saveCoordinator";
 
@@ -39,12 +39,12 @@ vi.mock("../../src/CSVEditorApp", async () => {
 					save: (text: string) => props.onSave(text),
 					autoSave: props.autoSave,
 					autoSaveDelay: props.autoSaveDelay,
-					onDirtyChange: () => {},
+					onDirtyChange: (dirty) => props.onDirtyChange(dirty),
 				}),
 		);
 		store.props = props;
 		store.coordinator = coordinator;
-		props.onFlushReady?.(() => coordinator.flush());
+		props.onFlushReady?.((draft?: string) => draft === undefined ? coordinator.flush() : coordinator.saveNow(draft));
 		props.onDiscardReady?.(() => coordinator.discardPending());
 		React.useEffect(() => {
 			store.mounts += 1;
@@ -328,8 +328,9 @@ describe("CSVEditorView file sessions", () => {
 		// The refresh re-read hangs; a newer edit lands while it is in flight.
 		const gate = deferred<string>();
 		vault.setReadGate(gate);
+		const read = vi.spyOn(vault, "read");
 		const refreshPromise = view.refresh();
-		await Promise.resolve();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
 		simulateEdit("h\n1\nnewer\n");
 		gate.resolve("h\n1\n");
 		await refreshPromise;
@@ -394,4 +395,165 @@ describe("CSVEditorView file sessions", () => {
 		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\nB\n");
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
 	});
+});
+
+it("recognizes an external revert to an older local save, even after a rename", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "base");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("base");
+	simulateEdit("local");
+	await stubStore().coordinator!.flush();
+	const file = view.file!;
+	file.path = "renamed.csv";
+	vault.externalWrite(file.path, "external");
+	vault.emitModify(file);
+	await waitForStubContent("external");
+	simulateEdit("new draft");
+	vault.externalWrite(file.path, "local");
+	await expect(stubStore().coordinator!.flush()).rejects.toThrow("conflict");
+	expect(view.getConflict()?.diskContent).toBe("local");
+	expect(vault.content(file.path)).toBe("local");
+	await view.resolveConflict("overwrite");
+	expect(vault.content(file.path)).toBe("new draft");
+	expect(stubStore().coordinator!.isDirty()).toBe(false);
+	expect(view.hasConflict()).toBe(false);
+});
+
+it("saves pending edits on close in vaults without process()", async () => {
+	const vault = makeFakeVault();
+	Object.defineProperty(vault, "process", { value: undefined });
+	vault.seed("a.csv", "base");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("base");
+	simulateEdit("edited");
+	await view.onUnloadFile(view.file!);
+	expect(vault.content("a.csv")).toBe("edited");
+	expect(readPersistedRecovery("a.csv")).toBeUndefined();
+});
+
+it("retains edits made while a conflict reload is reading disk", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "base");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("base");
+	simulateEdit("first draft");
+	vault.externalWrite("a.csv", "external");
+	vault.emitModify(view.file!);
+	await vi.waitFor(() => expect(view.hasConflict()).toBe(true));
+	const gate = deferred<string>();
+	vault.setReadGate(gate);
+	const reload = view.resolveConflict("reload");
+	simulateEdit("newer draft");
+	gate.resolve("external");
+	await reload;
+	expect(view.getPendingDraft()).toBe("newer draft");
+	expect(view.hasConflict()).toBe(true);
+});
+
+it("finishes the previous file's close before opening another file in the same pane", async () => {
+	const vault = makeFakeVault();
+	vault.seed("old.csv", "old");
+	vault.seed("next.csv", "next");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "old.csv");
+	await waitForStubContent("old");
+	simulateEdit("edited");
+	const write = deferred<void>();
+	vault.setModifyImpl(async (path, text) => {
+		await write.promise;
+		vault.externalWrite(path, text);
+	});
+	const closing = view.onUnloadFile(view.file!);
+	const next = makeFile("next.csv");
+	view.file = next;
+	const opening = view.onLoadFile(next);
+	write.resolve(undefined);
+	await Promise.all([closing, opening]);
+	await waitForStubContent("next");
+	expect(vault.content("old.csv")).toBe("edited");
+	expect(vault.content("next.csv")).toBe("next");
+	expect(view.getPendingDraft()).toBeNull();
+});
+
+it("discarding a recovered draft restores disk and clears recovery for the next open", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "on disk");
+	CSVEditorView.recoveryByPath.set("a.csv", { content: "recovered", savedAt: Date.now() });
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("recovered");
+	stubStore().props.onDiscardRecovery();
+	await waitForStubContent("on disk");
+	expect(view.getPendingDraft()).toBeNull();
+	await view.onUnloadFile(view.file!);
+	expect(CSVEditorView.peekRecovery("a.csv")).toBeUndefined();
+	expect(vault.writes).toEqual([]);
+});
+
+it("applies presentation changes to a dirty grid without writing a manual-save file", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "base");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("base");
+	simulateEdit("draft");
+	plugin.settings.allowColumnResize = false;
+	expect(await view.applyPresentationSettings()).toBe(true);
+	await vi.waitFor(() => expect(stubStore().props.allowColumnResize).toBe(false));
+	expect(vault.content("a.csv")).toBe("base");
+	expect(view.getPendingDraft()).toBe("draft");
+});
+
+it("refreshes the delimiter only after the current edits are saved", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "a,b");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("a,b");
+	simulateEdit("edited,b");
+	plugin.settings.delimiter = ";";
+	expect(await view.applyPresentationSettings()).toBe(false);
+	vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+	await view.refresh();
+	await vi.waitFor(() => expect(stubStore().props.saveError).toBeInstanceOf(Error));
+	expect(stubStore().props.delimiter).toBe(",");
+	expect(view.hasSaveError()).toBe(true);
+	expect(view.getSaveError()).toEqual(new Error("disk full"));
+	stubStore().props.onDismissNotices();
+	expect(view.hasSaveError()).toBe(false);
+	expect(view.getPendingDraft()).toBe("edited,b");
+	vault.setModifyImpl(null);
+	await view.refresh();
+	await waitForStubContent("edited,b");
+	expect(stubStore().props.delimiter).toBe(";");
+});
+
+it("keeps the dirty grid when an external file cannot be reloaded", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "base");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("base");
+	simulateEdit("draft");
+	vault.externalWrite("a.csv", "external");
+	vault.emitModify(view.file!);
+	await vi.waitFor(() => expect(view.hasConflict()).toBe(true));
+	vi.spyOn(vault, "read").mockRejectedValueOnce(new Error("offline"));
+	await view.resolveConflict("reload");
+	expect(view.hasConflict()).toBe(true);
+	expect(view.getPendingDraft()).toBe("draft");
+	stubStore().props.onResolveConflict("keep");
+	expect(view.hasConflict()).toBe(false);
+	expect(vault.content("a.csv")).toBe("external");
+});
+
+it.each(["not json", '{"content":42,"savedAt":0}'])("opens disk content when persisted recovery is invalid (%s)", async (corrupt) => {
+	globalThis.localStorage.setItem(recoveryStorageKey("a.csv"), corrupt);
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "original");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("original");
+	expect(view.getRecoveryNotice()).toBeNull();
+	expect(view.getDisplayText()).toBe("a.csv");
+	expect(view.getViewType()).toBe("csv-editor");
+	expect(view.getIcon()).toBe("table");
 });

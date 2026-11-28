@@ -1,6 +1,6 @@
 import { FileView, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
-import type { ComponentType, ReactNode } from "react";
+import type { ReactNode } from "react";
 import CSVEditorApp from "./CSVEditorApp";
 import type CSVEditorPlugin from "./main";
 import { sniffDelimiter } from "./csvParser";
@@ -63,33 +63,6 @@ export function clearPersistedRecovery(path: string): void {
 	}
 }
 
-/**
- * Props the App layer consumes. Implemented by the App-layer owner: the view
- * passes every field below on each render, and the App live-applies a changed
- * allowColumnResize prop via effect (no remount needed for resize-only changes).
- */
-export interface CSVEditorAppContractProps {
-	initialData: string;
-	delimiter: string;
-	autoSave: boolean;
-	autoSaveDelay: number;
-	allowColumnResize: boolean;
-	firstRowIsHeader: boolean;
-	onSave: (csvText: string) => Promise<void>;
-	/** Called with a flush function that saves pending changes. */
-	onFlushReady?: (flush: () => Promise<void>) => void;
-	/** Called with dirty state plus the latest CSV text when dirty. */
-	onDirtyChange?: (dirty: boolean, draftText?: string) => void;
-	/** Called with a discard function that drops pending saves without writing. */
-	onDiscardReady?: (discard: () => void) => void;
-	saveError?: unknown;
-	conflictDiskContent?: string | null;
-	recoveryNotice?: string | null;
-	onRetrySave?: () => void;
-	onResolveConflict?: (action: ConflictAction) => void;
-	onDismissNotices?: () => void;
-}
-
 /** Settings snapshot captured per render; used to detect live-appliable changes. */
 interface RenderedSettings {
 	delimiter: string;
@@ -121,15 +94,13 @@ export class CSVEditorView extends FileView {
 	private plugin: CSVEditorPlugin;
 	/** Monotonically increasing token used to discard stale async reads. */
 	private loadGeneration = 0;
-	/** Path currently owned by this view; cleared before an unload flush. */
-	private activeFilePath: string | null = null;
+	private closing: Promise<void> | null = null;
+	/** File currently owned by this view; cleared before an unload flush. */
+	private activeFile: TFile | null = null;
 	/** The vault listener is view-scoped, not file-load-scoped. */
 	private modifyListenerRegistered = false;
-	/** The last content this view wrote to disk — used to ignore self-save vault events. */
-	private lastWrittenContent: string | null = null;
-	private lastWrittenFilePath: string | null = null;
 	/** Flush function provided by CSVEditorApp — awaited before unmounting. */
-	private flushPending: (() => Promise<void>) | null = null;
+	private flushPending: ((draft?: string) => Promise<void>) | null = null;
 	/** Discard function provided by CSVEditorApp — drops pending saves without writing. */
 	private discardPending: (() => void) | null = null;
 	/** Set during onUnloadFile teardown; async continuations abort when true. */
@@ -138,8 +109,6 @@ export class CSVEditorView extends FileView {
 	private dirty = false;
 	/** Most recent save failure surfaced to the App; null when clean. */
 	private saveError: unknown = null;
-	/** Latest local text handed to saveToDisk; cleared on successful save. */
-	private lastLocalDraft: string | null = null;
 	/** Unsaved draft preserved for recovery when a save fails. */
 	private pendingDraft: string | null = null;
 	/** Last known disk content; baseline for conflict detection. */
@@ -175,10 +144,12 @@ export class CSVEditorView extends FileView {
 	}
 
 	async onLoadFile(file: TFile): Promise<void> {
+		const generation = ++this.loadGeneration;
+		if (this.closing) await this.closing;
+		if (generation !== this.loadGeneration) return;
 		this.disposed = false;
 		this.registerModifyListener();
-		this.activeFilePath = file.path;
-		const generation = ++this.loadGeneration;
+		this.activeFile = file;
 		let content: string;
 		try {
 			content = await this.app.vault.read(file);
@@ -188,7 +159,7 @@ export class CSVEditorView extends FileView {
 		}
 		if (
 			generation !== this.loadGeneration ||
-			this.activeFilePath !== file.path ||
+			this.activeFile !== file ||
 			(this.file && this.file.path !== file.path)
 		) return;
 		if (this.disposed) return;
@@ -201,11 +172,8 @@ export class CSVEditorView extends FileView {
 		}
 		this.flushPending = null;
 		this.discardPending = null;
-		this.lastWrittenContent = null;
-		this.lastWrittenFilePath = null;
 		this.baseDiskContent = content;
 		this.saveError = null;
-		this.lastLocalDraft = null;
 		this.pendingDraft = null;
 		this.recoveryNotice = null;
 		// Restore an unsaved draft stashed by a failed unload (or a previous
@@ -218,7 +186,6 @@ export class CSVEditorView extends FileView {
 			this.renderApp(file, recovered.content, { clearConflict: true, recoveryNotice: notice });
 			this.localRevision++;
 			this.dirty = true;
-			this.lastLocalDraft = recovered.content;
 			this.pendingDraft = recovered.content;
 			return;
 		}
@@ -226,11 +193,12 @@ export class CSVEditorView extends FileView {
 	}
 
 	onUnloadFile(file: TFile): Promise<void> {
+		if (this.closing) return this.closing;
 		// Tear down first so concurrent async continuations abort instead of
 		// re-rendering or re-saving into a view that no longer owns the file.
 		this.disposed = true;
-		if (this.activeFilePath === file.path) {
-			this.activeFilePath = null;
+		if (this.activeFile === file) {
+			this.activeFile = null;
 		}
 		++this.loadGeneration;
 		// Await any pending save BEFORE tearing down the React root to prevent data loss.
@@ -238,7 +206,7 @@ export class CSVEditorView extends FileView {
 		this.flushPending = null;
 		this.discardPending = null;
 
-		return (async () => {
+		this.closing = (async () => {
 			if (flush) {
 				try {
 					await flush();
@@ -250,9 +218,8 @@ export class CSVEditorView extends FileView {
 					this.dirty = true;
 				}
 			}
-			const draft = this.pendingDraft ?? this.lastLocalDraft;
+			const draft = this.pendingDraft;
 			if ((this.dirty || this.saveError !== null) && draft !== null) {
-				this.pendingDraft = draft;
 				const record: RecoveredDraft = { content: draft, savedAt: Date.now() };
 				CSVEditorView.recoveryByPath.set(file.path, { ...record });
 				writePersistedRecovery(file.path, record);
@@ -266,7 +233,8 @@ export class CSVEditorView extends FileView {
 				this.root.unmount();
 				this.root = null;
 			}
-		})();
+		})().finally(() => { this.closing = null; });
+		return this.closing;
 	}
 
 	/**
@@ -303,7 +271,7 @@ export class CSVEditorView extends FileView {
 			if (this.disposed) return;
 			if (generation !== this.loadGeneration || sid !== this.sessionId || rev !== this.localRevision) return;
 			if (
-				this.activeFilePath !== file.path ||
+				this.activeFile !== file ||
 				this.file?.path !== file.path
 			) return;
 			if (this.dirty) return;
@@ -331,19 +299,6 @@ export class CSVEditorView extends FileView {
 		) {
 			return false;
 		}
-		if (this.dirty) {
-			// Only flush when dirty; a failed save aborts without remounting so
-			// unsaved edits are never replaced.
-			if (this.flushPending) {
-				try {
-					await this.flushPending();
-				} catch {
-					// Already logged inside flush
-				}
-				if (this.disposed) return true;
-			}
-			if (this.dirty) return true;
-		}
 		this.renderedSettings = { ...cur };
 		this.pushStateToApp();
 		return true;
@@ -351,7 +306,7 @@ export class CSVEditorView extends FileView {
 
 	/** Re-renders the app when an external process changes the file on disk. */
 	private async handleExternalModify(file: TFile): Promise<void> {
-		if (!this.file || this.activeFilePath !== file.path || file.path !== this.file.path) return;
+		if (!this.file || this.activeFile !== file || file.path !== this.file.path) return;
 		const generation = ++this.loadGeneration;
 		const sid = this.sessionId;
 		const rev = this.localRevision;
@@ -367,23 +322,18 @@ export class CSVEditorView extends FileView {
 		if (generation !== this.loadGeneration || sid !== this.sessionId || rev !== this.localRevision) return;
 		if (
 			!this.file ||
-			this.activeFilePath !== file.path ||
+			this.activeFile !== file ||
 			file.path !== this.file.path
 		) return;
 
-		// Ignore echo from our own successful write
-		if (file.path === this.lastWrittenFilePath && newContent === this.lastWrittenContent) return;
+		// The current disk baseline includes our own latest successful write.
+		if (newContent === this.baseDiskContent) return;
 
 		// User edits win — do not overwrite unsaved work. Record the divergence
 		// as a conflict when the disk content differs from our baseline.
 		if (this.dirty || wasDirty) {
-			if (
-				this.baseDiskContent === null ||
-				(newContent !== this.baseDiskContent && newContent !== this.lastWrittenContent)
-			) {
-				this.conflict = { diskContent: newContent };
-				this.pushStateToApp();
-			}
+			this.conflict = { diskContent: newContent };
+			this.pushStateToApp();
 			return;
 		}
 
@@ -408,8 +358,7 @@ export class CSVEditorView extends FileView {
 	}
 
 	/** Resolve a concrete delimiter from settings (handle "auto"). */
-	private resolveDelimiter(content: string): string {
-		const { delimiter } = this.plugin.settings;
+	private resolveDelimiter(content: string, delimiter: string): string {
 		if (delimiter === "auto") {
 			return sniffDelimiter(content, ",");
 		}
@@ -418,12 +367,11 @@ export class CSVEditorView extends FileView {
 
 	/** Build the App element for the given file and initial content. */
 	private buildAppElement(file: TFile, content: string): ReactNode {
-		const settings = this.plugin.settings;
-		const AppComponent = CSVEditorApp as unknown as ComponentType<CSVEditorAppContractProps>;
+		const settings = this.renderedSettings ?? this.plugin.settings;
 		return (
-			<AppComponent
+			<CSVEditorApp
 				initialData={content}
-				delimiter={this.resolveDelimiter(content)}
+				delimiter={this.resolveDelimiter(content, settings.delimiter)}
 				autoSave={settings.autoSave}
 				autoSaveDelay={settings.autoSaveDelay}
 				allowColumnResize={settings.allowColumnResize}
@@ -447,22 +395,15 @@ export class CSVEditorView extends FileView {
 						// coordinator may hold a newer snapshot than the one an
 						// in-flight save started with.
 						if (typeof draftText === "string") {
-							this.lastLocalDraft = draftText;
 							this.pendingDraft = draftText;
 						}
 					}
 					this.dirty = isDirty;
 				}}
-				onRetrySave={() => {
-					const draft = this.getPendingDraft();
-					const currentFile = this.file;
-					if (draft !== null && currentFile) {
-						void this.saveToDisk(currentFile, draft).catch(() => {});
-					}
-				}}
 				onResolveConflict={(action) => {
 					void this.resolveConflict(action).catch(() => {});
 				}}
+				onDiscardRecovery={() => { void this.reloadFromDisk(file); }}
 				onDismissNotices={() => {
 					this.dismissNotices();
 				}}
@@ -476,7 +417,7 @@ export class CSVEditorView extends FileView {
 	 * useState (grid content, selection, undo history) is preserved.
 	 */
 	private pushStateToApp(): void {
-		if (!this.root || !this.file || this.renderedContent === null) return;
+		if (!this.root || !this.file || this.activeFile !== this.file || this.renderedContent === null) return;
 		this.root.render(this.buildAppElement(this.file, this.renderedContent));
 	}
 
@@ -530,7 +471,7 @@ export class CSVEditorView extends FileView {
 
 	/** Latest unsaved local draft, if any. */
 	getPendingDraft(): string | null {
-		return this.pendingDraft ?? this.lastLocalDraft;
+		return this.pendingDraft;
 	}
 
 	/** True when an external disk change diverged from local unsaved edits. */
@@ -586,125 +527,86 @@ export class CSVEditorView extends FileView {
 			return;
 		}
 		if (action === "reload") {
-			let content: string;
-			try {
-				content = await this.app.vault.read(file);
-			} catch (error) {
-				console.error("CSV Editor could not reload the file", error);
-				return;
-			}
-			if (this.disposed || this.file?.path !== file.path) return;
-			// Clear drafts first, then discard the old coordinator's pending
-			// state and detach its flush BEFORE unmounting: otherwise the
-			// unmount cleanup would resave the discarded edits.
-			this.lastLocalDraft = null;
-			this.pendingDraft = null;
-			try {
-				this.discardPending?.();
-			} catch {
-				// Discarding is best-effort; flushPending is detached below.
-			}
-			this.flushPending = null;
-			this.discardPending = null;
-			CSVEditorView.recoveryByPath.delete(file.path);
-			clearPersistedRecovery(file.path);
-			this.baseDiskContent = content;
-			this.saveError = null;
-			this.renderApp(file, content, { clearConflict: true, recoveryNotice: null });
+			await this.reloadFromDisk(file);
 			return;
 		}
-		// overwrite: force the pending local draft to disk.
-		const draft = this.pendingDraft ?? this.lastLocalDraft;
-		if (draft === null) {
+		// Authorize replacing the disk version the user reviewed. A subsequent
+		// external edit is a new conflict. Queue the overwrite with ordinary saves.
+		const draft = this.pendingDraft;
+		if (draft === null || !this.flushPending) return;
+		this.baseDiskContent = conflict.diskContent;
+		await this.flushPending(draft);
+		if (this.conflict === conflict) {
 			this.conflict = null;
 			this.pushStateToApp();
+		}
+	}
+
+	private async reloadFromDisk(file: TFile): Promise<void> {
+		const revision = this.localRevision;
+		const session = this.sessionId;
+		let content: string;
+		try {
+			content = await this.app.vault.read(file);
+		} catch (error) {
+			console.error("CSV Editor could not reload the file", error);
 			return;
 		}
-		try {
-			await this.app.vault.modify(file, draft);
-		} catch (error) {
-			this.saveError = error;
-			console.error("CSV Editor save failed", error);
-			this.dirty = true;
-			this.pushStateToApp();
-			throw error;
-		}
-		if (this.disposed || this.file?.path !== file.path) return;
-		this.lastWrittenFilePath = file.path;
-		this.lastWrittenContent = draft;
-		this.baseDiskContent = draft;
-		this.saveError = null;
-		this.lastLocalDraft = null;
+		if (this.disposed || this.activeFile !== file || this.sessionId !== session || this.localRevision !== revision) return;
+		// Clear drafts first, then discard the old coordinator's pending
+		// state and detach its flush BEFORE unmounting: otherwise the
+		// unmount cleanup would resave the discarded edits.
 		this.pendingDraft = null;
-		this.conflict = null;
-		this.recoveryNotice = null;
+		try {
+			this.discardPending?.();
+		} catch {
+			// Discarding is best-effort; flushPending is detached below.
+		}
+		this.flushPending = null;
+		this.discardPending = null;
 		CSVEditorView.recoveryByPath.delete(file.path);
 		clearPersistedRecovery(file.path);
-		this.pushStateToApp();
+		this.baseDiskContent = content;
+		this.saveError = null;
+		this.renderApp(file, content, { clearConflict: true, recoveryNotice: null });
 	}
 
 	private async saveToDisk(file: TFile, content: string): Promise<void> {
-		this.lastLocalDraft = content;
+		const session = this.sessionId;
 		this.pendingDraft = content;
+		const base = this.baseDiskContent;
+		const replace = (disk: string): string => {
+			if (session !== this.sessionId || (this.activeFile !== null && this.activeFile !== file)) {
+				throw new SaveConflictError("CSV Editor save aborted: the file changed");
+			}
+			if (base !== null && disk !== base && disk !== content) {
+				this.conflict = { diskContent: disk };
+				throw new SaveConflictError();
+			}
+			return content;
+		};
 		try {
-			const vault = this.app.vault as unknown as {
-				process?: (file: TFile, fn: (data: string) => string) => Promise<string>;
-			};
+			const vault = this.app.vault;
 			if (typeof vault.process === "function") {
-				let conflictDisk: string | null = null;
-				const base = this.baseDiskContent;
-				const lastWritten = this.lastWrittenContent;
-				const wasDirty = this.dirty;
-				await vault.process.call(this.app.vault, file, (disk: string) => {
-					if (wasDirty && base !== null && disk !== base && disk !== lastWritten) {
-						conflictDisk = disk;
-						return disk;
-					}
-					return content;
-				});
-				if (conflictDisk !== null) {
-					this.conflict = { diskContent: conflictDisk };
-					const conflictError = new SaveConflictError();
-					this.saveError = conflictError;
-					console.error("CSV Editor save conflict: the file changed on disk", conflictError);
-					this.dirty = true;
-					this.pushStateToApp();
-					throw conflictError;
-				}
+				await vault.process(file, replace);
 			} else {
-				const disk = await this.app.vault.read(file);
-				if (this.disposed || this.file?.path !== file.path) {
-					throw new SaveConflictError("CSV Editor save aborted: the file changed");
-				}
-				if (this.dirty && this.baseDiskContent !== null && disk !== this.baseDiskContent && disk !== this.lastWrittenContent) {
-					this.conflict = { diskContent: disk };
-					const conflictError = new SaveConflictError();
-					this.saveError = conflictError;
-					console.error("CSV Editor save conflict: the file changed on disk", conflictError);
-					this.dirty = true;
-					this.pushStateToApp();
-					throw conflictError;
-				}
-				await this.app.vault.modify(file, content);
+				// Older vault APIs lack process(). Recheck the disk before modifying.
+				const disk = await vault.read(file);
+				await vault.modify(file, replace(disk));
 			}
 		} catch (error: unknown) {
-			if (error instanceof SaveConflictError) {
-				throw error;
-			}
+			if (session !== this.sessionId) throw error;
 			this.saveError = error;
 			console.error("CSV Editor save failed", error);
 			this.dirty = true;
-			this.lastWrittenContent = null;
-			this.lastWrittenFilePath = null;
 			this.pushStateToApp();
 			throw error;
 		}
-		this.lastWrittenFilePath = file.path;
-		this.lastWrittenContent = content;
+		if (session !== this.sessionId) return;
 		this.baseDiskContent = content;
+		this.conflict = null;
 		this.saveError = null;
-		this.lastLocalDraft = null;
-		this.pendingDraft = null;
+		if (this.pendingDraft === content) this.pendingDraft = null;
 		this.recoveryNotice = null;
 		CSVEditorView.recoveryByPath.delete(file.path);
 		clearPersistedRecovery(file.path);

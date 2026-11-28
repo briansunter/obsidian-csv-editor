@@ -12,7 +12,8 @@ Built on [react-data-grid](https://github.com/adazzle/react-data-grid) for fast,
 - **Keyboard-first editing.** Tab / Shift+Tab to move between cells, Enter / Shift+Enter to move down/up, arrow keys to navigate, type to start editing.
 - **Range selection.** Shift+Click, Shift+Arrow keys, or click-and-drag to select a rectangular range; selected cells are highlighted.
 - **Clipboard.** Copy (`Cmd/Ctrl+C`), Cut (`Cmd/Ctrl+X`), and Paste (`Cmd/Ctrl+V`) work over single cells *and* ranges. Pasting tab-separated content (e.g. from Excel/Google Sheets) fills the grid starting at the active cell, growing rows as needed.
-- **Right-click context menu.**
+- **Sheet tabs.** Choose **Tabs from column** to filter the grid by a column value. The footer shows how many rows are visible. Adding rows or pasting past the end of a group keeps new rows in that group unless the paste supplies a different value.
+- **Right-click context menu.** Open it from the keyboard with Shift+F10. Use the arrow keys to move between actions and Escape to return to the cell.
   - Insert row above / below
   - Delete row
   - Insert column left / right
@@ -133,7 +134,7 @@ bun run test:types    # type-check test sources + vitest configs
 bun run test:coverage # coverage gate
 ```
 
-The parser, clipboard, grid, and history modules are covered by unit tests under `tests/unit/`; grid interactions are covered by component and browser tests under `tests/component/` and `tests/browser/`. CI (`.github/workflows/lint.yml`) runs build, lint, types, unit/component tests, coverage, and the browser suite.
+The parser, clipboard, grid, and history modules are covered by unit tests under `tests/unit/`; grid interactions are covered by component and browser tests under `tests/component/` and `tests/browser/`. File-session integration tests exercise vault writes, conflicts, and draft recovery under `tests/integration/`. CI (`.github/workflows/lint.yml`) runs build, lint, types, unit/component tests, coverage, and the browser suite.
 
 ## Mobile support
 

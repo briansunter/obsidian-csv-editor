@@ -17,10 +17,6 @@ export default defineConfig({
 		coverage: {
 			provider: "v8",
 			include: ["src/**/*.ts", "src/**/*.tsx"],
-			// csvView.tsx is view-lifecycle code that needs a live Obsidian
-			// leaf and is covered by the Chromium browser suite instead.
-			// main.ts and settings.ts are unit-tested, so they stay in the gate.
-			exclude: ["src/csvView.tsx"],
 			reporter: ["text", "html", "lcov"],
 			thresholds: {
 				lines: 95,

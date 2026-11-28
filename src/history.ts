@@ -12,7 +12,7 @@ import type { Row } from "./clipboardUtils";
 /** One entry on the undo/redo stack. */
 export interface GridSnapshot {
 	rows: Row[];
-	columns: { key: string; name: string; headerValue: string }[];
+	columns: { id: symbol; key: string; name: string; headerValue: string }[];
 	sortColumns?: SortColumn[];
 	/** Column widths at the time of the snapshot, so undo/redo restores widths. */
 	columnWidths?: ColumnWidths;
