@@ -1,3 +1,0 @@
-# Sort is a view-only operation; on-disk row order is preserved
-
-Clicking a column header sorts the displayed rows but does not rewrite the underlying CSV — the file keeps the row order it was opened with, and edits made while sorted land in the correct on-disk row via index translation. This matches `react-data-grid`'s default model and the "data viewer" lineage (Finder, DB tools, Notion) more than the "spreadsheet" lineage (Excel, Sheets, Numbers, where sort mutates). Users importing this mental model from Excel may be surprised, which is the reason to record the decision: future maintainers should not "fix" the separation between display order and storage order by collapsing them.
