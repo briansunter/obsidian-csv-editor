@@ -2,9 +2,7 @@
 
 Open a CSV from your vault, edit it like a spreadsheet, and save it back to the same file. Choose **Tabs from column** to turn a column such as region or project into sheet tabs. Sorting changes the view and keeps the row order on disk.
 
-[Watch the narrated walkthrough (33 seconds)](https://raw.githubusercontent.com/briansunter/obsidian-csv-editor/master/docs/walkthrough.mp4)
-
-[Read the narration script](./docs/narration-script.md)
+https://github.com/user-attachments/assets/8288e85d-28cf-4b5d-84a2-c2c69da61e14
 
 ![A coffee tasting log open as a grid with sheet tabs for each origin](./docs/screenshot.png)
 
