@@ -4,6 +4,8 @@ Open a CSV from your vault, edit it like a spreadsheet, and save it back to the 
 
 [Watch the narrated walkthrough (36 seconds)](https://raw.githubusercontent.com/briansunter/obsidian-csv-editor/master/docs/walkthrough.mp4)
 
+[Read the revised narration script](./docs/narration-script.md)
+
 ![A coffee tasting log open as a grid with sheet tabs for each origin](./docs/screenshot.png)
 
 ## Try it
