@@ -126,8 +126,7 @@ describe("CSVEditorSettingTab display guards", () => {
 		});
 		try {
 			const tab = new CSVEditorSettingTab({} as never, plugin as never);
-			(tab as unknown as { containerEl: unknown }).containerEl = { empty: vi.fn() };
-			tab.display();
+			for (const row of tab.getSettingDefinitions()) row.render(new Setting(document.createElement("div")), {} as never);
 		} finally {
 			spy.mockRestore();
 		}
@@ -151,8 +150,7 @@ describe("CSVEditorSettingTab display guards", () => {
 		});
 		try {
 			const tab = new CSVEditorSettingTab({} as never, plugin as never);
-			(tab as unknown as { containerEl: unknown }).containerEl = { empty: vi.fn() };
-			tab.display();
+			for (const row of tab.getSettingDefinitions()) row.render(new Setting(document.createElement("div")), {} as never);
 		} finally {
 			spy.mockRestore();
 		}
@@ -199,8 +197,7 @@ describe("CSVEditorSettingTab display guards", () => {
 		}
 		try {
 			const tab = new CSVEditorSettingTab({} as never, plugin as never);
-			(tab as unknown as { containerEl: unknown }).containerEl = { empty: vi.fn() };
-			tab.display();
+			for (const row of tab.getSettingDefinitions()) row.render(new Setting(document.createElement("div")), {} as never);
 		} finally {
 			for (const [name, original] of originals) proto[name] = original;
 		}

@@ -310,12 +310,8 @@ CSV Editor plugin styles
 }
 
 /* Range selection highlight */
-.theme-light .csv-editor-container .rdg .cell-in-range {
-	background-color: hsl(from var(--interactive-accent) h s 80% / 0.3);
-}
-
-.theme-dark .csv-editor-container .rdg .cell-in-range {
-	background-color: hsl(from var(--interactive-accent) h s 40% / 0.3);
+.csv-editor-container .rdg .cell-in-range {
+	background-color: var(--text-selection);
 }
 @layer rdg {
   @layer Defaults,

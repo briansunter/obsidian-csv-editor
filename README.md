@@ -12,7 +12,7 @@ Open a CSV from your vault, edit it like a spreadsheet, and save it back to the 
 
 ## Install
 
-Requires Obsidian 1.8.7 or later.
+Requires Obsidian 1.13.0 or later.
 
 Open **Settings → Community plugins → Browse**, search for **CSV Sheet Editor**, then choose **Install** and **Enable**. [View the directory listing](https://community.obsidian.md/plugins/csv-editor).
 
@@ -108,3 +108,5 @@ The manifest enables the plugin on mobile. Range selection, the context menu, an
 0BSD — see [LICENSE](./LICENSE).
 
 Third-party license texts are included in the [bundled dependency notices](./THIRD-PARTY-NOTICES.txt).
+
+Portions derived from the Obsidian plugin template are copyright (C) 2020–2025 by Dynalist Inc. and distributed under the same 0BSD license.

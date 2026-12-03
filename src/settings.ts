@@ -1,4 +1,4 @@
-import { displaySettingsRows, type SettingsRow } from "./settingsRows";
+import type { SettingDefinitionRender } from "obsidian";
 import { App, PluginSettingTab } from "obsidian";
 import type CSVEditorPlugin from "./main";
 
@@ -69,12 +69,9 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 		this.plugin = plugin;
 	}
 
-	display(): void {
-		displaySettingsRows(this.containerEl, this.getSettingDefinitions());
-	}
 
-	getSettingDefinitions(): SettingsRow[] {
-		const rows: SettingsRow[] = [];
+	getSettingDefinitions(): SettingDefinitionRender[] {
+		const rows: SettingDefinitionRender[] = [];
 
 		rows.push({
 			name: "Delimiter",
