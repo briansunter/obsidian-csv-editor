@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-csv-editor",
-	"version": "1.0.3",
+	"version": "1.0.4",
 	"description": "Edit CSV files in Obsidian with a spreadsheet-like grid: keyboard navigation, range selection, copy/paste, sorting, and auto-save.",
 	"main": "main.js",
 	"type": "module",
