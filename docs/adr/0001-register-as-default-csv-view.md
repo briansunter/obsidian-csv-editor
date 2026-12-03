@@ -1,3 +1,0 @@
-# Register as the default `.csv` view on plugin load
-
-On load the plugin calls `registerExtensions(["csv"], VIEW_TYPE_CSV_EDITOR)`, hijacking every `.csv` file in the vault so it opens in the grid view instead of as plain text or in any other handler. This is deliberate: installing the plugin is itself the opt-in, and gating the grid behind a per-file command or a setting would make the common case (clicking a CSV in the file tree and seeing a spreadsheet) require extra steps. The trade-off is reduced interop with other plugins that might want to render `.csv` themselves; that's accepted as the cost of being the default.
