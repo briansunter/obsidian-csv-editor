@@ -146,7 +146,7 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 
 		await vi.waitFor(() =>
 			expect(consoleSpy).toHaveBeenCalledWith(
-				"CSV Editor could not refresh after settings changed",
+				"CSV Sheet Editor could not refresh after settings changed",
 				expect.any(Error),
 			),
 		);

@@ -968,7 +968,7 @@ describe("auto-save timing", () => {
 		// setTimeout(fn, 0) fires in next event loop tick; wait briefly then flush the rejection
 		await new Promise<void>((resolve) => setTimeout(resolve, 10));
 		await Promise.resolve();
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 		consoleSpy.mockRestore();
 		cleanup();
 	});
@@ -1164,7 +1164,7 @@ describe("save error handling", () => {
 			await Promise.resolve();
 			await Promise.resolve();
 		});
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 		consoleSpy.mockRestore();
 	});
 });

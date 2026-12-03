@@ -151,7 +151,7 @@ export class SaveCoordinator {
 			},
 			(error: unknown) => {
 				this.lastError = error;
-				console.error("CSV Editor save failed", error);
+				console.error("CSV Sheet Editor save failed", error);
 				this.inFlight = null;
 			},
 		);

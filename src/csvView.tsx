@@ -9,7 +9,7 @@ export const VIEW_TYPE_CSV_EDITOR = "csv-editor";
 
 /** Thrown by saveToDisk when the disk content diverged from baseDiskContent. */
 export class SaveConflictError extends Error {
-	constructor(message = "CSV Editor save conflict: the file changed on disk") {
+	constructor(message = "CSV Sheet Editor save conflict: the file changed on disk") {
 		super(message);
 		this.name = "SaveConflictError";
 	}
@@ -136,7 +136,7 @@ export class CSVEditorView extends FileView {
 	}
 
 	getDisplayText(): string {
-		return this.file?.name ?? "CSV Editor";
+		return this.file?.name ?? "CSV Sheet Editor";
 	}
 
 	getIcon(): string {
@@ -154,7 +154,7 @@ export class CSVEditorView extends FileView {
 		try {
 			content = await this.app.vault.read(file);
 		} catch (error) {
-			console.error("CSV Editor could not read the file", error);
+			console.error("CSV Sheet Editor could not read the file", error);
 			return;
 		}
 		if (
@@ -213,7 +213,7 @@ export class CSVEditorView extends FileView {
 				} catch (error: unknown) {
 					if (this.saveError === null) {
 						this.saveError = error;
-						console.error("CSV Editor save failed", error);
+						console.error("CSV Sheet Editor save failed", error);
 					}
 					this.dirty = true;
 				}
@@ -265,7 +265,7 @@ export class CSVEditorView extends FileView {
 			try {
 				content = await this.app.vault.read(file);
 			} catch (error) {
-				console.error("CSV Editor could not refresh the file", error);
+				console.error("CSV Sheet Editor could not refresh the file", error);
 				return;
 			}
 			if (this.disposed) return;
@@ -315,7 +315,7 @@ export class CSVEditorView extends FileView {
 		try {
 			newContent = await this.app.vault.read(file);
 		} catch (error) {
-			console.error("CSV Editor could not read an external file change", error);
+			console.error("CSV Sheet Editor could not read an external file change", error);
 			return;
 		}
 		if (this.disposed) return;
@@ -549,7 +549,7 @@ export class CSVEditorView extends FileView {
 		try {
 			content = await this.app.vault.read(file);
 		} catch (error) {
-			console.error("CSV Editor could not reload the file", error);
+			console.error("CSV Sheet Editor could not reload the file", error);
 			return;
 		}
 		if (this.disposed || this.activeFile !== file || this.sessionId !== session || this.localRevision !== revision) return;
@@ -577,7 +577,7 @@ export class CSVEditorView extends FileView {
 		const base = this.baseDiskContent;
 		const replace = (disk: string): string => {
 			if (session !== this.sessionId || (this.activeFile !== null && this.activeFile !== file)) {
-				throw new SaveConflictError("CSV Editor save aborted: the file changed");
+				throw new SaveConflictError("CSV Sheet Editor save aborted: the file changed");
 			}
 			if (base !== null && disk !== base && disk !== content) {
 				this.conflict = { diskContent: disk };
@@ -597,7 +597,7 @@ export class CSVEditorView extends FileView {
 		} catch (error: unknown) {
 			if (session !== this.sessionId) throw error;
 			this.saveError = error;
-			console.error("CSV Editor save failed", error);
+			console.error("CSV Sheet Editor save failed", error);
 			this.dirty = true;
 			this.pushStateToApp();
 			throw error;

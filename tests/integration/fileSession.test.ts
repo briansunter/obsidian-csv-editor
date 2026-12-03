@@ -260,7 +260,7 @@ describe("CSVEditorView file sessions", () => {
 		expect(vault.writes).toHaveLength(0);
 		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\ndraft\n");
 		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\ndraft\n");
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 
 		// Reopen with a fresh view while the disk still holds the old content:
 		// the stashed draft is rendered instead, marked dirty, with a notice.
@@ -312,7 +312,7 @@ describe("CSVEditorView file sessions", () => {
 		expect(vault.writes).toHaveLength(0);
 		expect(vault.content("a.csv")).toBe("base\n1\nexternal\n");
 		expect(consoleSpy).not.toHaveBeenCalledWith(
-			"CSV Editor save failed",
+			"CSV Sheet Editor save failed",
 			expect.objectContaining({ message: expect.stringContaining("local") }),
 		);
 	});
@@ -393,7 +393,7 @@ describe("CSVEditorView file sessions", () => {
 
 		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\nB\n");
 		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\nB\n");
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 	});
 });
 

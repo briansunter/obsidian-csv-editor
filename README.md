@@ -1,75 +1,26 @@
-# CSV Editor for Obsidian
+# CSV Sheet Editor
 
-A spreadsheet-like editor for `.csv` files inside Obsidian. Opens any CSV in the vault as a grid you can navigate with the keyboard, sort, range-select, copy/paste, and edit in place — with auto-save back to disk.
+Open a CSV from your vault, edit it like a spreadsheet, and save it back to the same file. Choose **Tabs from column** to turn a column such as region or project into sheet tabs. Sorting changes the view and keeps the row order on disk.
 
-Built on [react-data-grid](https://github.com/adazzle/react-data-grid) for fast, virtualised rendering.
+![A coffee tasting log open as a grid with sheet tabs for each origin](./docs/screenshot.png)
 
-![CSV Editor opening a Goodreads library export as a spreadsheet inside Obsidian](./docs/screenshot.png)
+## Try it
 
-## Features
-
-- **Native CSV view.** `.csv` files open in a grid by default — no need to invoke a command.
-- **Keyboard-first editing.** Tab / Shift+Tab to move between cells, Enter / Shift+Enter to move down/up, arrow keys to navigate, type to start editing.
-- **Range selection.** Shift+Click, Shift+Arrow keys, or click-and-drag to select a rectangular range; selected cells are highlighted.
-- **Clipboard.** Copy (`Cmd/Ctrl+C`), Cut (`Cmd/Ctrl+X`), and Paste (`Cmd/Ctrl+V`) work over single cells *and* ranges. Pasting tab-separated content (e.g. from Excel/Google Sheets) fills the grid starting at the active cell, growing rows as needed.
-- **Sheet tabs.** Choose **Tabs from column** to filter the grid by a column value. The footer shows how many rows are visible. Adding rows or pasting past the end of a group keeps new rows in that group unless the paste supplies a different value.
-- **Right-click context menu.** Open it from the keyboard with Shift+F10. Use the arrow keys to move between actions and Escape to return to the cell.
-  - Insert row above / below
-  - Delete row
-  - Insert column left / right
-  - Delete column
-  - Clear cell
-  - Copy / Cut / Paste
-- **Column sorting.** Click any column header to sort ascending / descending. Sorting is non-destructive and round-trips back to the original on-disk order.
-- **Rename columns.** Use the **Rename column** toolbar action to update the header value (which becomes the first row of the saved CSV).
-- **Add rows / columns.** Toolbar buttons append rows or columns; context menu inserts at a specific position.
-- **Auto-save with debounce.** Edits are debounced and written back to the underlying `.csv` file. Configurable delay, or turn it off and use **Save** manually.
-- **Undo / redo.** Cmd/Ctrl+Z to undo, Cmd/Ctrl+Shift+Z (or Cmd/Ctrl+Y) to redo. One paste or one column delete is a single undo step. Undoing across an auto-save rewrites the file so disk follows your logical state. Up to 100 steps are kept per file.
-- **Configurable delimiter.** Comma, semicolon, tab, or pipe — or **Auto-detect** (the default), which sniffs the file and picks one. Set in plugin settings.
-- **First row is header (optional).** On by default (the first row is the column names). Turn it off for headerless files (logs, raw exports) so no data row is consumed as a header.
-- **Themed.** Colors and borders follow your active Obsidian theme (light or dark) via CSS variables.
-- **Mobile compatible.** No desktop-only APIs; the plugin runs on iOS and Android. See [Mobile support](#mobile-support) for the touch UX that still needs device verification.
+1. Open a `.csv` file and double-click a cell to edit it.
+2. Select a cell and paste a rectangular range from a spreadsheet. Use **Undo** to revert the whole paste.
+3. Choose a column under **Tabs from column** and select a tab to see matching rows. Edits save automatically unless you turn off **Auto-save** in settings.
 
 ## Install
 
-### From source
+Requires Obsidian 1.1.0 or later.
 
-```bash
-git clone <this repo> csv-editor
-cd csv-editor
-bun install
-bun run build
-```
+1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/briansunter/obsidian-csv-editor/releases/latest).
+2. Place all three files in `.obsidian/plugins/csv-editor/` inside your vault.
+3. Reload Obsidian, open **Settings → Community plugins**, and enable **CSV Sheet Editor**.
 
-Then copy `main.js`, `manifest.json`, and `styles.css` into your vault:
+![The Ethiopia tab filters the ledger while a range of cells is selected](./docs/sheet-tabs.png)
 
-```
-<Vault>/.obsidian/plugins/csv-editor/
-```
-
-Reload Obsidian and enable **CSV Editor** under **Settings → Community plugins**.
-
-### Development
-
-```bash
-bun run dev   # watch + rebuild on change
-```
-
-For convenience, point your dev folder directly at the plugin folder in a test vault:
-
-```bash
-ln -s "$(pwd)" "<TestVault>/.obsidian/plugins/csv-editor"
-```
-
-## Usage
-
-1. Open any `.csv` file in your vault — it will render as a grid.
-2. Click a cell to select it; double-click or start typing to edit.
-3. Use the toolbar to add rows / columns or rename the active column.
-4. Right-click for the full context menu.
-5. Edits auto-save back to the file (configurable).
-
-### Keyboard shortcuts
+## Keyboard shortcuts
 
 | Action | Shortcut |
 |---|---|
@@ -107,7 +58,11 @@ The plugin preserves your column count: if some rows have fewer fields than the 
 
 When **First row is header** is on (default), the first row is the header / column names. When it is off, every row is data, the grid shows generated column names ("Column N"), and the saved file omits the header line.
 
-## Architecture
+## Development
+
+Run `bun install --frozen-lockfile` and `bun run build` to produce the plugin bundle. The grid uses [react-data-grid](https://github.com/adazzle/react-data-grid). All file operations run locally in the vault.
+
+### Architecture
 
 ```
 src/
@@ -138,17 +93,10 @@ The parser, clipboard, grid, and history modules are covered by unit tests under
 
 ## Mobile support
 
-The plugin is mobile-compatible by constraint (ADR 0005): `isDesktopOnly: false`, no Node/Electron APIs in `src/` (enforced at lint time), browser-safe dependencies only. Opening, tapping, and editing cells, sorting, renaming columns, and adding rows/columns work via touch and the on-screen keyboard.
-
-The following desktop-shaped interactions still need real device verification on iOS/iPadOS/Android and may not have touch equivalents yet:
-
-- **Right-click context menu** — relies on a contextmenu event that does not fire on touch. The same actions are reachable from the toolbar / add-column / add-row buttons; long-press handling for the menu is not verified.
-- **Range selection** — Shift+click, click-drag, and Shift+arrows assume a mouse/keyboard; touch range selection is not verified.
-- **Clipboard (copy/cut/paste)** — uses `navigator.clipboard`, which on iOS Safari can fail without a user gesture; paste from external apps may not work on all devices.
-- **Undo/redo keyboard shortcuts** — require a hardware keyboard; on touch only the toolbar buttons are available.
-
-See `.scratch/mobile-ux-verification/` for the device-test plan.
+The manifest enables the plugin on mobile. Range selection, the context menu, and clipboard shortcuts are designed for a mouse and keyboard. Touch-only editing and external clipboard behavior still need verification on iOS and Android.
 
 ## License
 
 0BSD — see [LICENSE](./LICENSE).
+
+Third-party license texts are included in the [bundled dependency notices](./THIRD-PARTY-NOTICES.txt).

@@ -511,7 +511,7 @@ describe("saveNow rejection keeps dirty state", () => {
 		expect(errorSave).toHaveBeenCalled();
 		expect(onDirtyChange).toHaveBeenCalledWith(true);
 		expect(onDirtyChange).not.toHaveBeenCalledWith(false);
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 
 		// The registered flush still rejects while dirty (latest snapshot never landed).
 		await expect(flushFn!()).rejects.toThrow("disk full");
@@ -1484,7 +1484,7 @@ describe("SaveCoordinator edge branches", () => {
 			});
 			expect(coordinator.getLastError()).toBeInstanceOf(Error);
 			expect(coordinator.isDirty()).toBe(true);
-			expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", expect.any(Error));
+			expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 		} finally {
 			consoleSpy.mockRestore();
 			vi.useRealTimers();

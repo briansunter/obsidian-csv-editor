@@ -1,4 +1,4 @@
-# CSV Editor — agent notes
+# CSV Sheet Editor — agent notes
 
 This is an Obsidian community plugin that registers a custom view for `.csv` files and edits them in a spreadsheet grid.
 
@@ -70,7 +70,7 @@ The view (`csvView.tsx`) is a `FileView` that mounts a React root in `contentEl`
 
 1. `bun run build`
 2. Copy `main.js`, `manifest.json`, `styles.css` into `<TestVault>/.obsidian/plugins/csv-editor/` (or symlink the repo there).
-3. Reload Obsidian, enable **CSV Editor** under Community plugins.
+3. Reload Obsidian, enable **CSV Sheet Editor** under Community plugins.
 4. Open any `.csv` file.
 
 ## Don't

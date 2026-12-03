@@ -69,7 +69,7 @@ describe("SaveCoordinator", () => {
 		expect(coordinator.isDirty()).toBe(true);
 		expect(coordinator.getLastError()).toBe(error);
 		await expect(coordinator.flushWithResult()).resolves.toEqual({ status: "failed", error });
-		expect(consoleSpy).toHaveBeenCalledWith("CSV Editor save failed", error);
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", error);
 	});
 
 	it("flushes cleanly when there is no pending snapshot", async () => {

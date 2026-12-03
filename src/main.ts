@@ -69,7 +69,7 @@ export default class CSVEditorPlugin extends Plugin {
 					}
 				}
 				void view.refresh().catch((error: unknown) => {
-					console.error("CSV Editor could not refresh after settings changed", error);
+					console.error("CSV Sheet Editor could not refresh after settings changed", error);
 				});
 			}
 		}
