@@ -84,6 +84,7 @@ function makeFakeVault() {
 	let readGate: Deferred<string> | null = null;
 	let modifyImpl: ((path: string, content: string) => Promise<void>) | null = null;
 	return {
+		drafts: new Map<string, unknown>(),
 		writes,
 		processCalls,
 		seed(path: string, content: string): void {
@@ -180,7 +181,11 @@ async function makePlugin(
 
 function makeView(plugin: CSVEditorPlugin, vault: FakeVault, file: TFile): CSVEditorView {
 	const view = new CSVEditorView({} as never, plugin as never);
-	(view as unknown as { app: unknown }).app = { vault };
+	(view as unknown as { app: unknown }).app = {
+		vault,
+		loadLocalStorage: (key: string) => vault.drafts.get(key) ?? null,
+		saveLocalStorage: (key: string, value: unknown) => value === null ? vault.drafts.delete(key) : vault.drafts.set(key, value),
+	};
 	(view as unknown as { file: TFile }).file = file;
 	(view as unknown as { contentEl: HTMLElement }).contentEl = makeContentEl();
 	(view as unknown as { registerEvent: (event: unknown) => unknown }).registerEvent = (
@@ -259,7 +264,7 @@ describe("CSVEditorView file sessions", () => {
 
 		expect(vault.writes).toHaveLength(0);
 		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\ndraft\n");
-		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\ndraft\n");
+		expect(readPersistedRecovery(view.app, "a.csv")?.content).toBe("h\n1\ndraft\n");
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 
 		// Reopen with a fresh view while the disk still holds the old content:
@@ -392,7 +397,7 @@ describe("CSVEditorView file sessions", () => {
 		await view.onUnloadFile(file);
 
 		expect(CSVEditorView.recoveryByPath.get("a.csv")?.content).toBe("h\n1\nB\n");
-		expect(readPersistedRecovery("a.csv")?.content).toBe("h\n1\nB\n");
+		expect(readPersistedRecovery(view.app, "a.csv")?.content).toBe("h\n1\nB\n");
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 	});
 });
@@ -429,7 +434,7 @@ it("saves pending edits on close in vaults without process()", async () => {
 	simulateEdit("edited");
 	await view.onUnloadFile(view.file!);
 	expect(vault.content("a.csv")).toBe("edited");
-	expect(readPersistedRecovery("a.csv")).toBeUndefined();
+	expect(readPersistedRecovery(view.app, "a.csv")).toBeUndefined();
 });
 
 it("retains edits made while a conflict reload is reading disk", async () => {
@@ -556,4 +561,38 @@ it.each(["not json", '{"content":42,"savedAt":0}'])("opens disk content when per
 	expect(view.getDisplayText()).toBe("a.csv");
 	expect(view.getViewType()).toBe("csv-editor");
 	expect(view.getIcon()).toBe("table");
+});
+
+describe("vault-scoped recovery migration", () => {
+	const path = "migrated.csv";
+	const key = recoveryStorageKey(path);
+	const draft = { content: "Name\nGedeb", savedAt: 10 };
+
+	it("moves a valid legacy draft only after the vault saves it", () => {
+		const storage = { loadLocalStorage: () => null, saveLocalStorage: vi.fn() };
+		window.localStorage.setItem(key, JSON.stringify(draft));
+		expect(readPersistedRecovery(storage, path)).toEqual(draft);
+		expect(storage.saveLocalStorage).toHaveBeenCalledWith(key, draft);
+		expect(window.localStorage.getItem(key)).toBeNull();
+	});
+
+	it("keeps a legacy draft readable when migration fails", () => {
+		window.localStorage.setItem(key, JSON.stringify(draft));
+		const storage = { loadLocalStorage: () => null, saveLocalStorage: () => { throw new Error("quota exceeded"); } };
+		expect(readPersistedRecovery(storage, path)).toEqual(draft);
+		expect(window.localStorage.getItem(key)).toBe(JSON.stringify(draft));
+		window.localStorage.removeItem(key);
+	});
+
+	it("prefers the vault copy and rejects malformed vault records", () => {
+		window.localStorage.setItem(key, JSON.stringify(draft));
+		const current = { content: "newer", savedAt: 15 };
+		const storage = { loadLocalStorage: () => current, saveLocalStorage: vi.fn() };
+		expect(readPersistedRecovery(storage, path)).toEqual(current);
+		expect(storage.saveLocalStorage).not.toHaveBeenCalled();
+		for (const invalid of [false, 1, {}, { content: "x" }, { content: "x", savedAt: "invalid" }]) {
+			expect(readPersistedRecovery({ ...storage, loadLocalStorage: () => invalid }, path)).toBeUndefined();
+		}
+		window.localStorage.removeItem(key);
+	});
 });

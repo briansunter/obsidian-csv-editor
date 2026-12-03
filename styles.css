@@ -714,7 +714,7 @@ CSV Editor plugin styles
     }
   }
 }
-.rdg-7-0-0-beta-58-2f8db206 {
+:is(.rdg-7-0-0-beta-58-2f8db206, .csv-cell-input) {
   @layer rdg.TextEditor {
     appearance: none;
 

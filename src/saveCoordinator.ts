@@ -31,7 +31,7 @@ export interface SaveCoordinatorOptions {
 export class SaveCoordinator {
 	private pending: string | null = null;
 	private inFlight: Promise<void> | null = null;
-	private timer: ReturnType<typeof setTimeout> | undefined;
+	private timer: number | undefined;
 	private readonly save: (text: string) => Promise<void>;
 	private readonly autoSave: boolean;
 	private readonly autoSaveDelay: number;
@@ -51,8 +51,8 @@ export class SaveCoordinator {
 		this.pending = text;
 		this.onDirtyChange?.(true);
 		if (!this.autoSave) return;
-		clearTimeout(this.timer);
-		this.timer = setTimeout(() => this.kick(), this.autoSaveDelay);
+		window.clearTimeout(this.timer);
+		this.timer = window.setTimeout(() => this.kick(), this.autoSaveDelay);
 	}
 
 	/** Save the given snapshot immediately, waiting for any in-flight save first. */
@@ -86,7 +86,7 @@ export class SaveCoordinator {
 
 	/** Cancel any pending debounce timer without saving. */
 	clearTimer(): void {
-		clearTimeout(this.timer);
+		window.clearTimeout(this.timer);
 		this.timer = undefined;
 	}
 
@@ -96,7 +96,7 @@ export class SaveCoordinator {
 	 * overwrite) so a later unmount-cleanup flush cannot resurrect them.
 	 */
 	discardPending(): void {
-		clearTimeout(this.timer);
+		window.clearTimeout(this.timer);
 		this.timer = undefined;
 		if (this.pending !== null) {
 			this.pending = null;

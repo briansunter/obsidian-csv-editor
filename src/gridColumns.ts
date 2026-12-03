@@ -1,4 +1,5 @@
-import { renderTextEditor, type Column } from "react-data-grid";
+import { CellEditor } from "./CellEditor";
+import type { Column } from "react-data-grid";
 import type { Row } from "./clipboardUtils";
 
 export type CSVColumn = Column<Row> & {
@@ -15,7 +16,7 @@ export function makeColumn(index: number, headerValue = "", resizable = true, id
 		key: `col${index}`,
 		name: headerValue || `Column ${index + 1}`,
 		headerValue,
-		renderEditCell: renderTextEditor,
+		renderEditCell: CellEditor,
 		resizable,
 		sortable: true,
 	};

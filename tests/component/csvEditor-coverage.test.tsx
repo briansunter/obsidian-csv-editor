@@ -1498,7 +1498,7 @@ describe("SaveCoordinator edge branches", () => {
 		try {
 			const coordinator = new SaveCoordinator({
 				// Deliberately throwing a non-Error to cover the sync-throw wrapper below.
-				// eslint-disable-next-line @typescript-eslint/only-throw-error
+				// eslint-disable-next-line @typescript-eslint/only-throw-error -- Exercise recovery when a clipboard API rejects with a non-Error value.
 				save: (): Promise<void> => { throw "string boom"; },
 				autoSave: true,
 				autoSaveDelay: 5,

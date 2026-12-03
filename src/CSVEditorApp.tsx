@@ -1,5 +1,5 @@
 import { Platform } from "obsidian";
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
 	DataGrid,
@@ -93,7 +93,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	// Preserve the original file's encoding and line-structure metadata on save.
 	const serializeOptions = useMemo<SerializeOptions>(
 		() => ({ eol: parsedCSV.eol, trailingNewline: parsedCSV.trailingNewline, hasBOM: parsedCSV.hasBOM }),
-		// eslint-disable-next-line react-hooks/exhaustive-deps
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- Preserve the file format detected when this editing session opened.
 		[],
 	);
 	const initialColumnCount = useMemo(
@@ -135,7 +135,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	const gridRef = useRef<DataGridHandle>(null);
 	const containerRef = useRef<HTMLDivElement | null>(null);
-	const [portalHost, setPortalHost] = useState<HTMLElement>(document.body);
+	const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
 	const attachContainer = useCallback((element: HTMLDivElement | null) => {
 		containerRef.current = element;
 		if (element) setPortalHost(element.ownerDocument.body);
@@ -195,7 +195,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const activeTabValue = tabColumn !== null && tabValue !== null && tabValues.includes(tabValue) ? tabValue : null;
 	useEffect(() => {
 		if (tabColumn !== null && tabValue !== null && activeTabValue === null) {
-			// eslint-disable-next-line react-hooks/set-state-in-effect
+			// eslint-disable-next-line react-hooks/set-state-in-effect -- Discard a selected sheet when the last row in its group is removed.
 			setTabValue(null);
 		}
 	}, [activeTabValue, tabColumn, tabValue]);
@@ -251,7 +251,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	});
 
 	const getOwnerDoc = useCallback(
-		(): Document => containerRef.current?.ownerDocument ?? document,
+		(): Document => containerRef.current?.ownerDocument ?? window.document,
 		[],
 	);
 
@@ -266,13 +266,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	// Live presentation settings: apply allowColumnResize without remount.
 	useEffect(() => {
-		// eslint-disable-next-line react-hooks/set-state-in-effect
+		// eslint-disable-next-line react-hooks/set-state-in-effect -- Existing grid columns must reflect a settings change without reloading the file.
 		setColumns((cols) => cols.map((c) => ({ ...c, resizable: allowColumnResize })));
 	}, [allowColumnResize]);
 
 	// Keep diagnostics in sync with the parsed input; re-show on new input.
 	useEffect(() => {
-		// eslint-disable-next-line react-hooks/set-state-in-effect
+		// eslint-disable-next-line react-hooks/set-state-in-effect -- An externally reloaded document has a new set of parser diagnostics.
 		setCsvDiagnostics(parsedCSV.diagnostics);
 		setDiagnosticsDismissed(false);
 	}, [parsedCSV]);
@@ -419,7 +419,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 		const rowIdx = sortedRows.length;
 		currentCellPosition.current = { idx: 0, rowIdx };
-		requestAnimationFrame(() => {
+		(containerRef.current?.ownerDocument.defaultView ?? window).requestAnimationFrame(() => {
 			gridRef.current?.selectCell({ idx: 0, rowIdx }, { shouldFocusCell: true, enableEditor: true });
 		});
 	}, [applyGridState, clearRangeSelection, columns, firstRowIsHeader, headerFieldCount, makeCol, makeTabRow, rows, sortColumns.length, sortedRows.length]);
@@ -481,7 +481,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			// Swallow rejection here — failure is already logged and dirty state retained.
 			coordinator.flush().catch(() => {});
 		};
-	// eslint-disable-next-line react-hooks/exhaustive-deps
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- Register one flush handler per mounted file session and flush it on teardown.
 	}, []);
 
 	useEffect(() => {
@@ -489,7 +489,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 		const ownerDoc = getOwnerDoc();
 		const handleClick = () => setContextMenu(null);
-		const handleKey = (event: globalThis.KeyboardEvent) => {
+		const handleKey = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
 				shiftHeldRef.current = false;
@@ -616,7 +616,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		currentCellPosition.current = pos;
 		// Track shift so the subsequent onSelectedCellChange can extend rather
 		// than reset. Cleared on mouseup/click/Escape.
-		shiftHeldRef.current = (event as unknown as { shiftKey?: boolean } | undefined)?.shiftKey === true;
+		shiftHeldRef.current = (event?.nativeEvent ?? event)?.shiftKey === true;
 		// Do NOT touch the selection anchor here: onCellMouseDown fires before
 		// onCellClick and cannot tell a plain click from a shift+click (no shiftKey
 		// is available on CellMouseArgs). Resetting the anchor would make shift+click
@@ -631,7 +631,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		(args: CellMouseArgs<Row>, event: CellMouseEvent) => {
 			const clickPosition: Position = { idx: args.column.idx, rowIdx: args.rowIdx };
 
-			if (event.shiftKey) {
+			if ((event.nativeEvent ?? event).shiftKey) {
 				// Extend from the stable anchor (set on the last plain click), not the current cell.
 				const anchor = selectionAnchor.current ?? currentCellPosition.current;
 				setSelectionRange(normalizeRange(anchor, clickPosition));
@@ -734,12 +734,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	/** F05: stop a cell-level undo/redo from bubbling to the container handler. */
 	const swallowCellUndoRedo = useCallback((event: CellKeyboardEvent) => {
 		event.preventGridDefault();
-		(event as unknown as { preventDefault?: () => void }).preventDefault?.();
-		(event as unknown as { stopPropagation?: () => void }).stopPropagation?.();
-		const nativeEvent = (event as unknown as { nativeEvent?: Event }).nativeEvent;
-		nativeEvent?.preventDefault?.();
-		// Event.stopPropagation exists on native events; guard for test doubles.
-		(nativeEvent as unknown as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
+		const input = event.nativeEvent ?? event;
+		input.preventDefault?.();
+		input.stopPropagation?.();
 	}, []);
 
 	/**
@@ -917,29 +914,30 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	const handleCellKeyDown = useCallback(
 		(args: CellKeyDownArgs<Row>, event: CellKeyboardEvent) => {
+			const input = event.nativeEvent ?? event;
 			if (args.mode === "EDIT") {
-				if (event.key === "Tab") {
+				if (input.key === "Tab") {
 					event.preventGridDefault();
-					event.preventDefault();
+					input.preventDefault();
 					const nextPosition = getNextTabPosition(
 						sortedRows.length,
 						columns.length,
 						{ idx: args.column.idx, rowIdx: args.rowIdx },
-						event.shiftKey,
+						input.shiftKey,
 					);
 					args.onClose(true, false);
-					requestAnimationFrame(() => {
+					(containerRef.current?.ownerDocument.defaultView ?? window).requestAnimationFrame(() => {
 						selectGridCell(nextPosition);
 					});
 					return;
 				}
 
-				if (event.key === "Enter") {
+				if (input.key === "Enter") {
 					event.preventGridDefault();
-					const direction = event.shiftKey ? -1 : 1;
+					const direction = input.shiftKey ? -1 : 1;
 					const nextRowIdx = Math.max(0, Math.min(sortedRows.length - 1, args.rowIdx + direction));
 					args.onClose(true, false);
-					requestAnimationFrame(() => {
+					(containerRef.current?.ownerDocument.defaultView ?? window).requestAnimationFrame(() => {
 						selectGridCell({ idx: args.column.idx, rowIdx: nextRowIdx }, true);
 					});
 				}
@@ -948,9 +946,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			}
 
 			const currentIdx = args.column.idx;
-			if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+			if (input.key === "ContextMenu" || (input.shiftKey && input.key === "F10")) {
 				event.preventGridDefault();
-				event.preventDefault();
+				input.preventDefault();
 				const cell = gridRef.current?.element?.ownerDocument.activeElement;
 				const bounds = cell?.getBoundingClientRect();
 				const position = { rowIdx: args.rowIdx, idx: currentIdx };
@@ -959,22 +957,22 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				return;
 			}
 
-			if (event.key === "Tab") {
+			if (input.key === "Tab") {
 				event.preventGridDefault();
-				event.preventDefault();
+				input.preventDefault();
 				clearRangeSelection();
 				selectGridCell(
 					getNextTabPosition(
 						sortedRows.length,
 						columns.length,
 						{ idx: currentIdx, rowIdx: args.rowIdx },
-						event.shiftKey,
+						input.shiftKey,
 					),
 				);
 				return;
 			}
 
-			if (event.shiftKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+			if (input.shiftKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(input.key)) {
 				event.preventGridDefault();
 
 				// Use the dedicated anchor ref so normalizeRange cannot flip it.
@@ -992,10 +990,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				let endIdx = prevFocus.idx;
 				let endRowIdx = prevFocus.rowIdx;
 
-				if (event.key === "ArrowUp") endRowIdx = Math.max(0, endRowIdx - 1);
-				else if (event.key === "ArrowDown") endRowIdx = Math.min(sortedRows.length - 1, endRowIdx + 1);
-				else if (event.key === "ArrowLeft") endIdx = Math.max(0, endIdx - 1);
-				else if (event.key === "ArrowRight") endIdx = Math.min(columns.length - 1, endIdx + 1);
+				if (input.key === "ArrowUp") endRowIdx = Math.max(0, endRowIdx - 1);
+				else if (input.key === "ArrowDown") endRowIdx = Math.min(sortedRows.length - 1, endRowIdx + 1);
+				else if (input.key === "ArrowLeft") endIdx = Math.max(0, endIdx - 1);
+				else if (input.key === "ArrowRight") endIdx = Math.min(columns.length - 1, endIdx + 1);
 
 				const newFocus = { idx: endIdx, rowIdx: endRowIdx };
 				selectionFocus.current = newFocus;
@@ -1003,7 +1001,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				return;
 			}
 
-			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+			if ((input.ctrlKey || input.metaKey) && input.key.toLowerCase() === "z" && !input.shiftKey) {
 				// F05: single owner — swallow here so the container handler never double-fires.
 				swallowCellUndoRedo(event);
 				performUndo();
@@ -1011,8 +1009,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			}
 
 			if (
-				(event.ctrlKey || event.metaKey) &&
-				(event.key.toLowerCase() === "y" || (event.key.toLowerCase() === "z" && event.shiftKey))
+				(input.ctrlKey || input.metaKey) &&
+				(input.key.toLowerCase() === "y" || (input.key.toLowerCase() === "z" && input.shiftKey))
 			) {
 				// F05: single owner — swallow here so the container handler never double-fires.
 				swallowCellUndoRedo(event);
@@ -1020,9 +1018,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				return;
 			}
 
-			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+			if ((input.ctrlKey || input.metaKey) && input.key.toLowerCase() === "c") {
 				event.preventGridDefault();
-				event.preventDefault();
+				input.preventDefault();
 				// F07: route single cells through the same TSV extractor as ranges.
 				if (selectionRange) {
 					void writeClipboard(extractRangeAsTSV(sortedRows, selectionRange));
@@ -1033,18 +1031,18 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				return;
 			}
 
-			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
+			if ((input.ctrlKey || input.metaKey) && input.key.toLowerCase() === "x") {
 				event.preventGridDefault();
 
-				event.preventDefault();
+				input.preventDefault();
 				const pos = { idx: currentIdx, rowIdx: args.rowIdx };
 				void cutRange(selectionRange ?? { start: pos, end: pos });
 				return;
 			}
 
-			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
+			if ((input.ctrlKey || input.metaKey) && input.key.toLowerCase() === "v") {
 				event.preventGridDefault();
-				event.preventDefault();
+				input.preventDefault();
 				void pasteAt({ idx: currentIdx, rowIdx: args.rowIdx });
 			}
 		},
@@ -1100,7 +1098,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		if (tabColumn !== null && activeTabValue !== null) {
 			rowIdx = rows.slice(0, at).filter((row) => (row[`col${tabColumn}`] ?? "") === activeTabValue).length;
 		}
-		requestAnimationFrame(() => selectGridCell({ idx: position.idx, rowIdx }, true));
+		(containerRef.current?.ownerDocument.defaultView ?? window).requestAnimationFrame(() => selectGridCell({ idx: position.idx, rowIdx }, true));
 	}, [activeTabValue, applyGridState, clearRangeSelection, columns, contextMenu, getSourceRowIndex, makeTabRow, rows, selectGridCell, sortColumns.length, tabColumn]);
 
 	const deleteRow = useCallback(() => {
@@ -1312,8 +1310,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	const handleCellContextMenu = useCallback(
 		(args: CellMouseArgs<Row>, event: CellMouseEvent) => {
+			const input = event.nativeEvent ?? event;
 			event.preventGridDefault();
-			event.preventDefault();
+			input.preventDefault();
 
 			isDragging.current = false;
 			dragStart.current = null;
@@ -1326,8 +1325,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			setContextMenu({
 				rowIdx: args.rowIdx,
 				colIdx: args.column.idx,
-				x: event.clientX,
-				y: event.clientY,
+				x: input.clientX,
+				y: input.clientY,
 			});
 		},
 		[clearRangeSelection, selectionRange],
@@ -1353,7 +1352,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	 * and the header-rename input is not intercepted.
 	 */
 	const handleContainerKeyDown = useCallback(
-		(event: KeyboardEvent<HTMLDivElement>) => {
+		(event: ReactKeyboardEvent<HTMLDivElement>) => {
 			const target = event.target as HTMLElement;
 			if (event.key === "Escape") {
 				shiftHeldRef.current = false;
@@ -1542,7 +1541,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				<span>{columns.length} {columns.length === 1 ? "column" : "columns"}</span>
 				<span className="csv-save-status">{saveStatus}</span>
 			</div>
-			{contextMenu &&
+			{portalHost && contextMenu &&
 				createPortal(
 					<CellMenu x={contextMenu.x} y={contextMenu.y}>
 						<button type="button" role="menuitem" onClick={() => insertRow("above")}>Insert row above</button>
@@ -1565,7 +1564,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					</CellMenu>,
 					portalHost,
 				)}
-			{renamingColumn && createPortal(
+			{portalHost && renamingColumn && createPortal(
 				<RenameColumnDialog initialName={renamingColumn.headerValue} onCancel={closeRenameDialog} onSave={submitHeaderRename} />,
 				portalHost,
 			)}

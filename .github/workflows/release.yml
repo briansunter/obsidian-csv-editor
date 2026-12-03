@@ -1,0 +1,41 @@
+name: Release
+on:
+  push:
+    tags: ["[0-9]*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - name: Build and check release
+        run: |
+          test "$GITHUB_REF_NAME" = "$(jq -r .version manifest.json)"
+          bun run build
+          bun run lint
+          bun run test
+          bun run test:types
+          bun x playwright install --with-deps chromium
+          bun run test:browser
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" main.js manifest.json styles.css --verify-tag --generate-notes

@@ -1,4 +1,5 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { displaySettingsRows, type SettingsRow } from "./settingsRows";
+import { App, PluginSettingTab } from "obsidian";
 import type CSVEditorPlugin from "./main";
 
 export interface CSVEditorSettings {
@@ -69,68 +70,92 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 	}
 
 	display(): void {
-		const { containerEl } = this;
-		containerEl.empty();
+		displaySettingsRows(this.containerEl, this.getSettingDefinitions());
+	}
 
-		new Setting(containerEl).setName("Delimiter").setDesc("Character used to separate CSV fields").addDropdown((dropdown) =>
-			dropdown
-				.addOptions({
-					auto: "Auto-detect",
-					",": "Comma (,)",
-					";": "Semicolon (;)",
-					"\t": "Tab",
-					"|": "Pipe (|)",
-				})
-				.setValue(
-					(VALID_DELIMITERS as readonly string[]).includes(this.plugin.settings.delimiter)
-						? this.plugin.settings.delimiter
-						: DEFAULT_SETTINGS.delimiter,
-				)
-				.onChange(async (value) => {
-					this.plugin.settings.delimiter = sanitizeSettings({ delimiter: value }).delimiter;
-					await this.plugin.saveSettings();
-				}),
-		);
+	getSettingDefinitions(): SettingsRow[] {
+		const rows: SettingsRow[] = [];
 
-		new Setting(containerEl)
-			.setName("First row is header")
-			.setDesc("Treat the first row of the file as column names")
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.firstRowIsHeader).onChange(async (value) => {
-					this.plugin.settings.firstRowIsHeader = value;
-					await this.plugin.saveSettings();
-				}),
-			);
+		rows.push({
+			name: "Delimiter",
+			desc: "Character used to separate CSV fields",
+			render: (setting) => {
+				setting.addDropdown((dropdown) =>
+					dropdown
+						.addOptions({
+							auto: "Auto-detect",
+							",": "Comma (,)",
+							";": "Semicolon (;)",
+							"\t": "Tab",
+							"|": "Pipe (|)",
+						})
+						.setValue(
+							(VALID_DELIMITERS as readonly string[]).includes(this.plugin.settings.delimiter)
+								? this.plugin.settings.delimiter
+								: DEFAULT_SETTINGS.delimiter,
+						)
+						.onChange(async (value) => {
+							this.plugin.settings.delimiter = sanitizeSettings({ delimiter: value }).delimiter;
+							await this.plugin.saveSettings();
+						}),
+				);
+			},
+		});
 
-		new Setting(containerEl).setName("Auto-save").setDesc("Automatically save changes to CSV files").addToggle((toggle) =>
-			toggle.setValue(this.plugin.settings.autoSave).onChange(async (value) => {
-				this.plugin.settings.autoSave = value;
-				await this.plugin.saveSettings();
-			}),
-		);
+		rows.push({
+			name: "First row is header",
+			desc: "Treat the first row of the file as column names",
+			render: (setting) => {
+				setting.addToggle((toggle) =>
+						toggle.setValue(this.plugin.settings.firstRowIsHeader).onChange(async (value) => {
+							this.plugin.settings.firstRowIsHeader = value;
+							await this.plugin.saveSettings();
+						}),
+					);
+			},
+		});
 
-		new Setting(containerEl)
-			.setName("Auto-save delay")
-			.setDesc("Delay in milliseconds before auto-saving (100-2000ms)")
-			.addSlider((slider) =>
-				slider
-					.setLimits(MIN_AUTO_SAVE_DELAY, MAX_AUTO_SAVE_DELAY, 100)
-					.setValue(clampAutoSaveDelay(this.plugin.settings.autoSaveDelay))
-					.setDynamicTooltip()
-					.onChange(async (value) => {
-						this.plugin.settings.autoSaveDelay = clampAutoSaveDelay(value);
+		rows.push({
+			name: "Auto-save",
+			desc: "Automatically save changes to CSV files",
+			render: (setting) => {
+				setting.addToggle((toggle) =>
+					toggle.setValue(this.plugin.settings.autoSave).onChange(async (value) => {
+						this.plugin.settings.autoSave = value;
 						await this.plugin.saveSettings();
 					}),
-			);
+				);
+			},
+		});
 
-		new Setting(containerEl)
-			.setName("Column resizing")
-			.setDesc("Allow column widths to be resized by dragging. Mobile users may want to disable this.")
-			.addToggle((toggle) =>
-				toggle.setValue(this.plugin.settings.allowColumnResize).onChange(async (value) => {
-					this.plugin.settings.allowColumnResize = value;
-					await this.plugin.saveSettings();
-				}),
-			);
+		rows.push({
+			name: "Auto-save delay",
+			desc: "Delay in milliseconds before auto-saving (100-2000ms)",
+			render: (setting) => {
+				setting.addSlider((slider) =>
+						slider
+							.setLimits(MIN_AUTO_SAVE_DELAY, MAX_AUTO_SAVE_DELAY, 100)
+							.setValue(clampAutoSaveDelay(this.plugin.settings.autoSaveDelay))
+							.onChange(async (value) => {
+								this.plugin.settings.autoSaveDelay = clampAutoSaveDelay(value);
+								await this.plugin.saveSettings();
+							}),
+					);
+			},
+		});
+
+		rows.push({
+			name: "Column resizing",
+			desc: "Allow column widths to be resized by dragging. Mobile users may want to disable this.",
+			render: (setting) => {
+				setting.addToggle((toggle) =>
+						toggle.setValue(this.plugin.settings.allowColumnResize).onChange(async (value) => {
+							this.plugin.settings.allowColumnResize = value;
+							await this.plugin.saveSettings();
+						}),
+					);
+			},
+		});
+		return rows;
 	}
 }

@@ -7,6 +7,12 @@ export default defineConfig({
 	plugins: [react()],
 	resolve: {
 		alias: {
+			"react-dom/test-utils": "preact/test-utils",
+			"react-dom/client": "preact/compat/client",
+			"react-dom": "preact/compat",
+			"react/jsx-runtime": "preact/jsx-runtime",
+			"react/jsx-dev-runtime": "preact/jsx-dev-runtime",
+			react: "preact/compat",
 			obsidian: path.resolve(__dirname, "tests/mocks/obsidian.ts"),
 		},
 	},

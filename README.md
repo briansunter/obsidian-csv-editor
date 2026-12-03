@@ -12,7 +12,11 @@ Open a CSV from your vault, edit it like a spreadsheet, and save it back to the 
 
 ## Install
 
-Requires Obsidian 1.1.0 or later.
+Requires Obsidian 1.8.7 or later.
+
+Open **Settings → Community plugins → Browse**, search for **CSV Sheet Editor**, then choose **Install** and **Enable**. [View the directory listing](https://community.obsidian.md/plugins/csv-editor).
+
+For a manual installation:
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/briansunter/obsidian-csv-editor/releases/latest).
 2. Place all three files in `.obsidian/plugins/csv-editor/` inside your vault.
@@ -49,6 +53,10 @@ Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous r
 | **Column resizing** | `on` | Allow column widths to be resized by dragging. Mobile users may want to disable this. |
 
 When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand.
+
+## Clipboard and draft recovery
+
+Copy and paste use the system clipboard when you invoke them. If a save fails, the editor keeps a recovery draft in vault-specific storage. It can also recover drafts left by version 1.0.0.
 
 ## File format
 

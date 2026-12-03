@@ -20,6 +20,14 @@ const context = await esbuild.context({
 	footer: { js: "/*\n" + notices.replaceAll("*/", "* /") + "\n*/" },
 	entryPoints: ["src/main.ts"],
 	bundle: true,
+	// Both editors render local data and do not need React DOM's script resource loader.
+	alias: {
+		"react": "preact/compat",
+		"react-dom": "preact/compat",
+		"react-dom/client": "preact/compat/client",
+		"react/jsx-runtime": "preact/jsx-runtime",
+		"react/jsx-dev-runtime": "preact/jsx-dev-runtime",
+	},
 	external: [
 		"obsidian",
 		"electron",

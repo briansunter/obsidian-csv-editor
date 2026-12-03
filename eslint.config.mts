@@ -1,10 +1,9 @@
 import { builtinModules } from "node:module";
 import type { Linter } from "eslint";
-import tseslint from "typescript-eslint";
 import obsidianmd from "eslint-plugin-obsidianmd";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
-import { globalIgnores } from "eslint/config";
+import { defineConfig, globalIgnores } from "eslint/config";
 
 // Node built-ins that must not be imported from src/. Per ADR 0005 the plugin
 // runs in a sandboxed browser context on Obsidian mobile; a node:* / electron
@@ -39,7 +38,7 @@ const obsidianRecommended = (obsidianmd.configs?.recommended ?? []) as (
 	| Linter.Config[]
 )[];
 
-export default tseslint.config(
+export default defineConfig(
 	// Ignore generated/vendored directories and files globally
 	globalIgnores([
 		"node_modules/",
@@ -51,7 +50,7 @@ export default tseslint.config(
 		"esbuild.config.mjs",
 		"version-bump.mjs",
 		"versions.json",
-		"eslint.config.js",
+		"eslint.config.mts",
 	]),
 	// Base language options for all linted files
 	{
