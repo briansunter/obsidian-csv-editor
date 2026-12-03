@@ -552,12 +552,6 @@ describe("keyboard navigation – view mode", () => {
 		fireEvent.keyDown(cell(0, 0), { key: "C", ctrlKey: true });
 	});
 
-	it("Ctrl+X works with Caps Lock on (uppercase key)", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.keyDown(cell(0, 0), { key: "X", ctrlKey: true });
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
 	it("Ctrl+V works with Caps Lock on (uppercase key)", async () => {
 		renderApp();
 		Object.defineProperty(navigator, "clipboard", {
@@ -576,52 +570,6 @@ describe("keyboard navigation – view mode", () => {
 		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
 	});
 
-	it("Ctrl+X cuts current cell", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
-	it("Ctrl+X with selection range cuts the range", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
-	it("Ctrl+V pastes clipboard content", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.keyDown(cell(0, 0), { key: "v", ctrlKey: true });
-		// Clipboard is empty so no save is triggered for empty paste
-		await new Promise((r) => setTimeout(r, 20));
-		// Should not throw
-	});
-
-	it("Meta+V (macOS Cmd+V) pastes clipboard content", async () => {
-		renderApp();
-		// metaKey path covers the `|| event.metaKey` branch in the paste condition
-		Object.defineProperty(navigator, "clipboard", {
-			value: { readText: vi.fn().mockResolvedValue("") },
-			writable: true, configurable: true,
-		});
-		fireEvent.keyDown(cell(0, 0), { key: "v", metaKey: true });
-		await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-	});
-
-	it("Ctrl+X with out-of-bounds rowIdx returns null from updateVisibleRow", () => {
-		renderApp();
-		// Call onCellKeyDown directly with a rowIdx beyond the data rows
-		// getSourceRowIndex(999) returns -1 → updateVisibleRow returns null → no state update
-		const fakeEvent = { key: "x", ctrlKey: true, metaKey: false, shiftKey: false, preventGridDefault: vi.fn(), preventDefault: vi.fn() };
-		act(() => {
-			rdgProps.onCellKeyDown?.(
-				{ row: {}, column: rdgProps.columns[0], rowIdx: 999, mode: "SELECT", onClose: vi.fn(), selectCell: vi.fn() },
-				fakeEvent,
-			);
-		});
-		// Rows should be unchanged
-		expect(rdgProps.rows).toHaveLength(2);
-	});
 });
 
 // ─── Keyboard navigation (edit mode) ─────────────────────────────────────────
@@ -821,41 +769,6 @@ describe("context menu", () => {
 		expect(rows[0]!.split(",")[0]).toBe("");
 	});
 
-	it("Copy copies the cell value to clipboard", () => {
-		renderApp();
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Copy"));
-		expect(screen.queryByText("Insert row above")).not.toBeInTheDocument();
-	});
-
-	it("Copy with selection range copies TSV of range", () => {
-		renderApp();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Copy"));
-	});
-
-	it("Cut cuts the cell value", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
-	it("Cut with selection range cuts the range", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
-	it("Paste pastes clipboard content into grid", async () => {
-		renderApp({ autoSave: true, autoSaveDelay: 0 });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-		await new Promise((r) => setTimeout(r, 20));
-	});
 });
 
 // ─── Context menu – insert/delete using toolbar position fallback ─────────────
@@ -1022,9 +935,7 @@ describe("mobile toolbar", () => {
 		expect(screen.getByText("+ Col right")).toBeInTheDocument();
 		expect(screen.getByText("Del col")).toBeInTheDocument();
 		expect(screen.getByText("Clear")).toBeInTheDocument();
-		expect(screen.getByText("Copy")).toBeInTheDocument();
-		expect(screen.getByText("Cut")).toBeInTheDocument();
-		expect(screen.getByText("Paste")).toBeInTheDocument();
+
 	});
 
 	it("mobile Insert row above works", () => {
@@ -1077,77 +988,6 @@ describe("mobile toolbar", () => {
 		expect(rdgProps.rows[0].col0).toBe("");
 	});
 
-	it("mobile Copy works", () => {
-		renderApp();
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("Copy"));
-	});
-
-	it("mobile Cut works", async () => {
-		renderApp();
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		// Cut awaits the clipboard write before clearing (cut safety), so flush async work.
-		await waitFor(() => expect(rdgProps.rows[0].col0).toBe(""));
-	});
-
-	it("mobile Paste works (empty clipboard, no-op)", () => {
-		renderApp();
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-	});
-
-	it("mobile Paste with clipboard data inserts rows", async () => {
-		renderApp();
-		Object.defineProperty(navigator, "clipboard", {
-			value: { readText: vi.fn().mockResolvedValue("x\ty\tz\na\tb\tc") },
-			writable: true, configurable: true,
-		});
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-		// Flush the readClipboard().then() microtask + React state update
-		await act(async () => {
-			await Promise.resolve();
-			await Promise.resolve();
-		});
-		// Paste overwrites rows starting at row 0
-		expect(rdgProps.rows[0].col0).toBe("x");
-	});
-});
-
-// ─── Paste beyond existing rows ───────────────────────────────────────────────
-
-describe("paste into rows beyond existing grid", () => {
-	it("appends new rows when pasted grid is larger", async () => {
-		renderApp();
-
-		// Mock clipboard to return a larger TSV grid (4 rows × 3 cols)
-		Object.defineProperty(navigator, "clipboard", {
-			value: { readText: vi.fn().mockResolvedValue("x\ty\tz\na\tb\tc\n1\t2\t3\n4\t5\t6") },
-			writable: true, configurable: true,
-		});
-
-		// Trigger Ctrl+V via the captured DataGrid onCellKeyDown prop
-		const fakeEvent = {
-			key: "v", ctrlKey: true, metaKey: false, shiftKey: false,
-			preventGridDefault: vi.fn(), preventDefault: vi.fn(),
-		};
-		act(() => {
-			rdgProps.onCellKeyDown?.(
-				{ row: rdgProps.rows[0], column: { ...rdgProps.columns[0], idx: 0 }, rowIdx: 0, mode: "SELECT" },
-				fakeEvent,
-			);
-		});
-
-		// Flush the readClipboard().then() microtask and the resulting React state update
-		await act(async () => {
-			await Promise.resolve();
-			await Promise.resolve();
-		});
-
-		// Original CSV_3COL has 2 data rows; pasting 4 rows should extend the grid
-		expect(rdgProps.rows.length).toBeGreaterThan(2);
-	});
 });
 
 // ─── onSave error handling ────────────────────────────────────────────────────
@@ -1166,64 +1006,6 @@ describe("save error handling", () => {
 		});
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
 		consoleSpy.mockRestore();
-	});
-});
-
-// ─── Paste grid wider than target ────────────────────────────────────────────
-
-describe("paste grid wider than existing columns", () => {
-	it("auto-expands columns via context-menu paste when pasted grid is wider", async () => {
-		renderApp(); // 3 columns
-
-		Object.defineProperty(navigator, "clipboard", {
-			value: { readText: vi.fn().mockResolvedValue("a\tb\tc\td\te") }, // 5 cols
-			writable: true, configurable: true,
-		});
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-
-		await act(async () => {
-			await Promise.resolve();
-			await Promise.resolve();
-		});
-
-		// Column count should expand from 3 to 5
-		expect(rdgProps.columns).toHaveLength(5);
-		expect(rdgProps.rows[0].col3).toBe("d");
-		expect(rdgProps.rows[0].col4).toBe("e");
-	});
-
-	it("auto-expands columns when pasted grid is wider than current column count", async () => {
-		renderApp(); // 3 columns (Name, Age, City)
-
-		// Paste "a\tb\tc\td" — 4 columns, target has only 3; grid should expand to 4
-		Object.defineProperty(navigator, "clipboard", {
-			value: { readText: vi.fn().mockResolvedValue("a\tb\tc\td") },
-			writable: true, configurable: true,
-		});
-		const fakeEvent = {
-			key: "v", ctrlKey: true, metaKey: false, shiftKey: false,
-			preventGridDefault: vi.fn(), preventDefault: vi.fn(),
-		};
-		act(() => {
-			rdgProps.onCellKeyDown?.(
-				{ row: rdgProps.rows[0], column: { ...rdgProps.columns[0], idx: 0 }, rowIdx: 0, mode: "SELECT" },
-				fakeEvent,
-			);
-		});
-		await act(async () => {
-			await Promise.resolve();
-			await Promise.resolve();
-		});
-
-		// Column count expanded from 3 to 4
-		expect(rdgProps.columns).toHaveLength(4);
-		// All pasted cells present
-		expect(rdgProps.rows[0].col0).toBe("a");
-		expect(rdgProps.rows[0].col1).toBe("b");
-		expect(rdgProps.rows[0].col2).toBe("c");
-		expect(rdgProps.rows[0].col3).toBe("d");
 	});
 });
 

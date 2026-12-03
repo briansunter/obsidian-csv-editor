@@ -260,9 +260,7 @@ describe("context menu", () => {
 		expect(screen.getByText("Insert column left")).toBeInTheDocument();
 		expect(screen.getByText("Insert column right")).toBeInTheDocument();
 		expect(screen.getByText("Clear cell")).toBeInTheDocument();
-		expect(screen.getByText("Copy")).toBeInTheDocument();
-		expect(screen.getByText("Cut")).toBeInTheDocument();
-		expect(screen.getByText("Paste")).toBeInTheDocument();
+
 	});
 
 	it("hides context menu after clicking elsewhere", async () => {
@@ -372,33 +370,6 @@ describe("context menu", () => {
 		expect(csv).not.toContain("Alice");
 	});
 
-	it("copies cell value via context menu Copy", async () => {
-		renderApp();
-		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		await openContextMenu();
-		await waitFor(() => expect(screen.getByText("Copy")).toBeInTheDocument());
-		fireEvent.click(screen.getByText("Copy"));
-		// Just verify it doesn't throw and the menu closes
-		await waitFor(() => expect(screen.queryByText("Insert row above")).not.toBeInTheDocument());
-	});
-
-	it("cuts cell value via context menu Cut", async () => {
-		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		await openContextMenu();
-		await waitFor(() => expect(screen.getByText("Cut")).toBeInTheDocument());
-		fireEvent.click(screen.getByText("Cut"));
-		await waitFor(() => expect(onSave).toHaveBeenCalled());
-	});
-
-	it("pastes via context menu Paste", async () => {
-		renderApp({ autoSave: true, autoSaveDelay: 0 });
-		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		await openContextMenu();
-		await waitFor(() => expect(screen.getByText("Paste")).toBeInTheDocument());
-		fireEvent.click(screen.getByText("Paste"));
-		await waitFor(() => expect(screen.queryByText("Insert row above")).not.toBeInTheDocument());
-	});
 });
 
 // ─── Cell interactions ────────────────────────────────────────────────────────
@@ -483,18 +454,6 @@ describe("keyboard navigation (view mode)", () => {
 		}
 	});
 
-	it("handles Ctrl+X to cut", async () => {
-		const { user, onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
-		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
-		const cells = await screen.findAllByRole("gridcell");
-		if (cells.length > 0) {
-			// Click the cell first to focus it in real react-data-grid, then fire the key event
-			await user.click(cells[0]!);
-			fireEvent.keyDown(screen.getByRole("grid"), { key: "x", ctrlKey: true });
-			await waitFor(() => expect(onSave).toHaveBeenCalled(), { timeout: 3000 });
-		}
-	});
-
 	it("handles Ctrl+V to paste", async () => {
 		renderApp({ autoSave: true, autoSaveDelay: 0 });
 		await waitFor(() => expect(screen.getByRole("grid")).toBeInTheDocument());
@@ -546,7 +505,7 @@ it("keeps cell actions within the viewport and supports keyboard navigation", as
 	expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
 	expect(screen.getByRole("menuitem", { name: "Insert row above" })).toHaveFocus();
 	await user.keyboard("{ArrowUp}");
-	expect(screen.getByRole("menuitem", { name: "Paste" })).toHaveFocus();
+	expect(screen.getByRole("menuitem", { name: "Clear cell" })).toHaveFocus();
 	await user.keyboard("{Home}{ArrowDown}{ArrowDown}");
 	expect(screen.getByRole("menuitem", { name: "Insert column left" })).toHaveFocus();
 	await user.keyboard("{End}{Escape}");

@@ -1,7 +1,7 @@
 {
 	"id": "csv-editor",
 	"name": "CSV Sheet Editor",
-	"version": "1.0.2",
+	"version": "1.0.3",
 	"minAppVersion": "1.13.0",
 	"description": "Edit CSV files in a spreadsheet grid, paste ranges of cells, and group rows into tabs.",
 	"author": "Brian Sunter",

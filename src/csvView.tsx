@@ -24,31 +24,20 @@ export interface RecoveredDraft {
 
 const RECOVERY_KEY_PREFIX = "csv-editor-recovery:";
 
-/** localStorage key for the persisted recovery draft of a file path. */
+/** Vault-scoped recovery key for a file path. */
 export function recoveryStorageKey(path: string): string {
 	return `${RECOVERY_KEY_PREFIX}${path}`;
 }
 
 type DraftStorage = Pick<App, "loadLocalStorage" | "saveLocalStorage">;
 
-/** Recover drafts written by 1.0.0 without writing another unscoped record. */
+/** Read the recovery record from the current vault. */
 export function readPersistedRecovery(app: DraftStorage, path: string): RecoveredDraft | undefined {
 	try {
-		const key = recoveryStorageKey(path);
-		const current: unknown = app.loadLocalStorage(key);
-		const legacy = current == null ? window.localStorage.getItem(key) : null;
-		const value: unknown = legacy ? JSON.parse(legacy) : current;
+		const value: unknown = app.loadLocalStorage(recoveryStorageKey(path));
 		if (!value || typeof value !== "object" || !("content" in value) || !("savedAt" in value)
 			|| typeof value.content !== "string" || typeof value.savedAt !== "number") return undefined;
-		const draft = { content: value.content, savedAt: value.savedAt };
-		if (legacy) {
-			// Keep the original if storage is full during migration.
-			try {
-				app.saveLocalStorage(key, draft);
-				window.localStorage.removeItem(key);
-			} catch { /* The recovered draft can still be opened. */ }
-		}
-		return draft;
+		return { content: value.content, savedAt: value.savedAt };
 	} catch {
 		return undefined;
 	}
@@ -57,7 +46,6 @@ export function readPersistedRecovery(app: DraftStorage, path: string): Recovere
 function writePersistedRecovery(app: DraftStorage, path: string, draft: RecoveredDraft | null): void {
 	try {
 		app.saveLocalStorage(recoveryStorageKey(path), draft);
-		if (!draft) window.localStorage.removeItem(recoveryStorageKey(path));
 	} catch {
 		// The in-memory copy remains available when storage is full or unavailable.
 	}
@@ -177,7 +165,7 @@ export class CSVEditorView extends FileView {
 		this.pendingDraft = null;
 		this.recoveryNotice = null;
 		// Restore an unsaved draft stashed by a failed unload (or a previous
-		// process lifetime via localStorage) when it differs from disk.
+		// process lifetime in vault-scoped storage) when it differs from disk.
 		const recovered = CSVEditorView.peekRecovery(file.path) ?? readPersistedRecovery(this.app, file.path);
 		if (recovered && recovered.content !== content) {
 			const notice =

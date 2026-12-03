@@ -121,31 +121,6 @@ vi.mock("react-data-grid", () => {
 	return { DataGrid, renderTextEditor: () => null };
 });
 
-// ─── Controllable clipboardUtils mock (delegates to the real impl by default) ─
-// writeClipboard never throws in production (failures become { ok: false }),
-// so the App's defensive catch blocks are unreachable through navigator mocks
-// alone. Overriding at the module boundary lets tests throw on demand while
-// every existing test keeps real behavior via beforeEach delegation.
-const clipboardMocks = vi.hoisted(() => ({
-	writeClipboard: vi.fn(),
-	readClipboard: vi.fn(),
-	real: {} as {
-		write: (text: string) => Promise<unknown>;
-		read: () => Promise<unknown>;
-	},
-}));
-
-vi.mock("../../src/clipboardUtils", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../src/clipboardUtils")>();
-	clipboardMocks.real.write = (text: string) => actual.writeClipboard(text);
-	clipboardMocks.real.read = () => actual.readClipboard();
-	return {
-		...actual,
-		writeClipboard: clipboardMocks.writeClipboard,
-		readClipboard: clipboardMocks.readClipboard,
-	};
-});
-
 import CSVEditorApp from "../../src/CSVEditorApp";
 import { Platform } from "../../tests/mocks/obsidian";
 
@@ -191,14 +166,6 @@ function flushAsync(times = 4) {
 		await new Promise((r) => setTimeout(r, 0));
 	});
 }
-
-beforeEach(() => {
-	mockClipboard(() => Promise.resolve(""), () => Promise.resolve(undefined));
-	// Default to the real clipboard behavior so pre-existing tests are unaffected;
-	// individual tests override with throw/reject/legacy payloads as needed.
-	clipboardMocks.writeClipboard.mockImplementation((text: string) => clipboardMocks.real.write(text));
-	clipboardMocks.readClipboard.mockImplementation(() => clipboardMocks.real.read());
-});
 
 afterEach(() => {
 	cleanup();
@@ -302,111 +269,7 @@ describe("anchor reset on plain navigation", () => {
 	});
 });
 
-// ─── Paste abort when destination row is gone ─────────────────────────────────
-
-describe("paste abort when destination row is gone", () => {
-	it("aborts a keyboard paste when the destination row was deleted while reading", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveRead!: (v: string) => void;
-		mockClipboard(
-			() => new Promise<string>((res) => { resolveRead = res; }),
-			() => Promise.resolve(undefined),
-		);
-
-		// Capture destination = row 0 via Ctrl+V (currentCellPosition starts at 0,0).
-		fireEvent.keyDown(cell(0, 0), { key: "v", ctrlKey: true });
-
-		// Delete the destination row before the clipboard resolves.
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Delete row"));
-		expect(rdgProps.rows).toHaveLength(1);
-		const remainingCol0 = (rdgProps.rows as any[])[0]?.col0;
-
-		await act(async () => {
-			resolveRead("PASTED\tX");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		// Paste aborted: no new rows, no pasted content, no save (autoSave off).
-		expect(rdgProps.rows).toHaveLength(1);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe(remainingCol0);
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("treats malformed clipboard payloads as empty (no-op)", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		// readText resolves undefined → normalizeClipboardText falls back to "" → empty grid → no-op.
-		mockClipboard(() => Promise.resolve(undefined as unknown as string), () => Promise.resolve(undefined));
-		fireEvent.keyDown(cell(0, 0), { key: "v", ctrlKey: true });
-		await flushAsync();
-		expect(rdgProps.rows).toHaveLength(2);
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
-
 // ─── Cut write-failure keeps cells + shows alert ──────────────────────────────
-
-describe("cut write-failure keeps cells and shows an alert", () => {
-	it("single-cell keyboard cut failure keeps the cell and shows an alert", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-		expect(screen.getByText(/Cut failed/)).toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		expect(onSave).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("range keyboard cut failure keeps every cell and offers Retry/Dismiss", async () => {
-		const user = userEvent.setup();
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("30");
-
-		// Dismiss clears the alert without touching cells.
-		await user.click(screen.getByRole("button", { name: "Dismiss" }));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu cut failure keeps the cell; successful Retry clears the alert", async () => {
-		const user = userEvent.setup();
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { writeText } = mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-
-		// Clipboard works again → Retry clears the error.
-		writeText.mockImplementation(() => Promise.resolve(undefined));
-		await user.click(screen.getByRole("button", { name: "Retry" }));
-		await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-		// Retry does not clear cells by itself.
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-});
 
 // ─── Menu Escape close ────────────────────────────────────────────────────────
 
@@ -569,77 +432,7 @@ describe("column insert/delete width shift and active-cell adjustment", () => {
 	});
 });
 
-// ─── Paste with missing destination column falls back to index ────────────────
-
-describe("paste aborts when the destination column identity is gone", () => {
-	it("applies no paste after the destination column is deleted", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveRead!: (v: string) => void;
-		mockClipboard(
-			() => new Promise<string>((res) => { resolveRead = res; }),
-			() => Promise.resolve(undefined),
-		);
-
-		// Destination = col 2 (key col2) via keyboard paste at 0,2.
-		fireEvent.mouseDown(cell(0, 2));
-		fireEvent.keyDown(cell(0, 2), { key: "v", ctrlKey: true });
-
-		// Delete the destination column before the clipboard resolves.
-		// Its column ID no longer exists, so the paste must abort.
-		fireEvent.contextMenu(cell(0, 2));
-		fireEvent.click(screen.getByText("Delete column"));
-		expect(rdgProps.columns).toHaveLength(2);
-
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		// Paste aborted: no partial write, no save scheduled.
-		expect((rdgProps.rows as any[])[0]).not.toMatchObject({ col2: "P" });
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
-
 // ─── Retry rejected + range context-menu cut failure ──────────────────────────
-
-describe("retry rejected and range context-menu cut failure", () => {
-	it("failed Retry keeps the alert (covers retry rejected branch)", async () => {
-		const user = userEvent.setup();
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-
-		// Clipboard still failing → Retry reports failure again and keeps the alert.
-		await user.click(screen.getByRole("button", { name: "Retry" }));
-		await waitFor(() => expect(consoleSpy).toHaveBeenCalledTimes(2));
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-
-	it("range context-menu cut failure keeps every cell", async () => {
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("30");
-		consoleSpy.mockRestore();
-	});
-});
 
 // ─── Container meta-key undo/redo + empty-grid paste + cell-paste edges ───────
 
@@ -709,69 +502,6 @@ describe("container keyboard and paste edge branches", () => {
 			);
 		});
 		expect((missingResult as Record<string, unknown>)?.col0).toBe("x");
-	});
-});
-
-// ─── Cut safety: abort when cells changed while writing ───────────────────────
-
-describe("cut safety aborts when cells change mid-write", () => {
-	it("range cut aborts clearing when a cell changes during the write", async () => {
-		renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		mockClipboard(
-			() => Promise.resolve(""),
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-
-		// While the write is in flight, edit a cell in the range.
-		await act(async () => {
-			const current = [...(rdgProps.rows as any[])];
-			current[0] = { ...current[0], col0: "CHANGED" };
-			rdgProps.onRowsChange?.(current, { indexes: [0], column: rdgProps.columns[0] });
-			await Promise.resolve();
-		});
-
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		// Abort: the concurrent edit survives, no alert shown.
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("CHANGED");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-	});
-
-	it("single-cell cut aborts when the cell changes during the write", async () => {
-		renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		mockClipboard(
-			() => Promise.resolve(""),
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-
-		await act(async () => {
-			const current = [...(rdgProps.rows as any[])];
-			current[0] = { ...current[0], col0: "CHANGED" };
-			rdgProps.onRowsChange?.(current, { indexes: [0], column: rdgProps.columns[0] });
-			await Promise.resolve();
-		});
-
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("CHANGED");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 });
 
@@ -860,12 +590,10 @@ describe("shift-click selection anchor", () => {
 			});
 		});
 	}
-	async function copySelection(): Promise<string> {
-		const { writeText } = mockClipboard(() => Promise.resolve(""), () => Promise.resolve(undefined));
-		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
-		await flushAsync();
-		const calls = writeText.mock.calls as string[][];
-		return calls[calls.length - 1]?.[0] ?? "";
+	function copySelection(): string {
+		const setData = vi.fn();
+		rdgProps.onCellCopy({ row: rdgProps.rows[0], column: rdgProps.columns[0] }, { clipboardData: { setData } });
+		return setData.mock.calls[0]?.[1] ?? "";
 	}
 
 	it("click A1 then shift-click C3 selects the exact A1:C3 rectangle", async () => {
@@ -885,91 +613,7 @@ describe("shift-click selection anchor", () => {
 	});
 });
 
-// ─── Paste aborts when the destination column identity is lost ────────────────
-
-describe("paste aborts when the destination column identity is lost", () => {
-	it("aborts a keyboard paste when the destination column was deleted while reading", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveRead!: (v: string) => void;
-		mockClipboard(
-			() => new Promise<string>((res) => { resolveRead = res; }),
-			() => Promise.resolve(undefined),
-		);
-
-		// Destination = col 1 ("Age"): mousedown moves the active cell there.
-		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.keyDown(cell(0, 1), { key: "v", ctrlKey: true });
-
-		// Delete the destination column before the clipboard resolves.
-		fireEvent.contextMenu(cell(0, 1));
-		fireEvent.click(screen.getByText("Delete column"));
-		expect(rdgProps.columns).toHaveLength(2);
-
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		// Paste aborted: no pasted content anywhere, no save.
-		expect(JSON.stringify(rdgProps.rows)).not.toContain("P");
-		expect(JSON.stringify(rdgProps.rows)).not.toContain("Q");
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
-
 // ─── Cut by row ID survives sorting over duplicate values ────────────────────
-
-describe("cut clears by row id when duplicates are sorted", () => {
-	it("single-cell cut clears the original row after a sort flip", async () => {
-		const onSave = vi.fn().mockResolvedValue(undefined);
-		render(
-			<CSVEditorApp
-				initialData={"Name,Age\nAlice,30\nAlice,25"}
-				delimiter=","
-				autoSave={false}
-				autoSaveDelay={0}
-				allowColumnResize={true}
-				firstRowIsHeader={true}
-				onSave={onSave}
-			/>,
-		);
-		const firstId = (rdgProps.rows as any[])[0]?.__csvEditorRowId as string;
-		const secondId = (rdgProps.rows as any[])[1]?.__csvEditorRowId as string;
-		expect(firstId).toBeDefined();
-		expect(secondId).toBeDefined();
-		expect(firstId).not.toBe(secondId);
-
-		let resolveWrite!: (v: unknown) => void;
-		mockClipboard(
-			() => Promise.resolve(""),
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-
-		// Cut the first row's Name cell (value "Alice", duplicated in row 2).
-		fireEvent.keyDown(screen.getByTestId("cell-0-0"), { key: "x", ctrlKey: true });
-
-		// While the write is in flight, sort by Age ASC so the duplicate
-		// "Alice" rows swap display positions.
-		act(() => {
-			rdgProps.onSortColumnsChange?.([{ columnKey: "col1", direction: "ASC" }]);
-		});
-
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-
-		const byId = new Map<string, any>();
-		for (const row of rdgProps.rows as any[]) byId.set(row.__csvEditorRowId, row);
-		// The cut row (by id) is cleared; the duplicate keeps its value.
-		expect(byId.get(firstId)?.col0).toBe("");
-		expect(byId.get(secondId)?.col0).toBe("Alice");
-	});
-});
 
 // ─── Diagnostics banner for malformed input ───────────────────────────────────
 
@@ -1132,150 +776,7 @@ describe("live allowColumnResize", () => {
 	});
 });
 
-// ─── Paste identity across column edits ─────────────────
-
-describe("paste destination identity across structural changes", () => {
-	it("follows the destination column after a column insert", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveRead!: (v: unknown) => void;
-		clipboardMocks.readClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveRead = res; }),
-		);
-
-		// Destination = col 1 ("Age").
-		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.keyDown(cell(0, 1), { key: "v", ctrlKey: true });
-
-		// Inserting on the left moves the target column to index 2.
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Insert column left"));
-		expect(rdgProps.columns).toHaveLength(4);
-
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		await flushAsync();
-
-		expect((rdgProps.rows as any[])[0]?.col2).toBe("P");
-		expect((rdgProps.rows as any[])[0]?.col3).toBe("Q");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("Alice");
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("follows the original column when another column has the same name", async () => {
-		const user = userEvent.setup();
-		const { onSave } = renderApp({ autoSave: false });
-
-		// Duplicate the "Age" header by renaming "City" (col 2) to "Age".
-		fireEvent.mouseDown(cell(0, 2));
-		await user.click(screen.getByRole("button", { name: "Rename column" }));
-		const input = document.querySelector(".csv-modal input") as HTMLInputElement;
-		fireEvent.change(input, { target: { value: "Age" } });
-		fireEvent.submit(document.querySelector(".csv-modal form") as HTMLFormElement);
-		expect((rdgProps.columns as any[]).map((c) => c.headerValue)).toEqual(["Name", "Age", "Age"]);
-
-		let resolveRead!: (v: unknown) => void;
-		clipboardMocks.readClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveRead = res; }),
-		);
-
-		// Destination = col 1 ("Age").
-		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.keyDown(cell(0, 1), { key: "v", ctrlKey: true });
-
-		// The two Age columns both shift right. The paste follows the first.
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Insert column left"));
-		expect(rdgProps.columns).toHaveLength(4);
-
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		await flushAsync();
-
-		expect(rdgProps.rows[0]).toMatchObject({ col0: "", col1: "Alice", col2: "P", col3: "Q" });
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu paste accepts a legacy string clipboard payload", async () => {
-		renderApp({ autoSave: false });
-		clipboardMocks.readClipboard.mockResolvedValueOnce("P\tQ");
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("P");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("Q");
-	});
-});
-
 // ─── Cut by row id: abort when cells change or the row is gone ───────────────
-
-describe("single-cell cut aborts on mid-write changes", () => {
-	it("keeps every cell when the value changes during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-
-		await act(async () => {
-			const current = [...(rdgProps.rows as any[])];
-			current[0] = { ...current[0], col0: "CHANGED" };
-			rdgProps.onRowsChange?.(current, { indexes: [0], column: rdgProps.columns[0] });
-			await Promise.resolve();
-		});
-
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		await flushAsync();
-
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("CHANGED");
-		expect((rdgProps.rows as any[])[1]?.col0).toBe("Bob");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("clears nothing when the row is deleted during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-
-		// Delete the destination row before the write resolves.
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Delete row"));
-		expect(rdgProps.rows).toHaveLength(1);
-
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		await flushAsync();
-
-		expect(rdgProps.rows).toHaveLength(1);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Bob");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
 
 // ─── shiftHeld: mousedown without anchor + Escape reset ──────────────────────
 
@@ -1301,11 +802,9 @@ describe("shift-held selection sequences", () => {
 		expect(rdgProps.columns[0]?.renderCell).toBeDefined();
 
 		// The range is exactly the focused cell: anchor defaulted to it.
-		const { writeText } = mockClipboard(() => Promise.resolve(""), () => Promise.resolve(undefined));
-		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
-		await flushAsync();
-		const calls = writeText.mock.calls as string[][];
-		expect(calls[calls.length - 1]?.[0] ?? "").toBe("LA");
+		const setData = vi.fn();
+		rdgProps.onCellCopy({ row: rdgProps.rows[0], column: rdgProps.columns[0] }, { clipboardData: { setData } });
+		expect(setData.mock.calls[0]?.[1]).toBe("LA");
 	});
 
 	it("Escape clears a held shift so the next selection change resets the range", () => {
@@ -1344,98 +843,6 @@ describe("onDirtyChange draft text", () => {
 			rdgProps.onRowsChange?.(modified, { indexes: [0], column: rdgProps.columns[0] });
 		});
 		expect(onDirtyChange).toHaveBeenCalledWith(true, expect.stringContaining("Zed"));
-	});
-});
-
-// ─── Clipboard write throws (module-level): no cells cleared ─────────────────
-
-describe("clipboard write throw keeps cells and shows an alert", () => {
-	it("keyboard range cut throw keeps every cell", async () => {
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		clipboardMocks.writeClipboard.mockRejectedValueOnce(new Error("denied"));
-
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert").textContent).toMatch(/threw/);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("30");
-		consoleSpy.mockRestore();
-	});
-
-	it("keyboard single-cell cut throw keeps the cell", async () => {
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		clipboardMocks.writeClipboard.mockRejectedValueOnce(new Error("denied"));
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert").textContent).toMatch(/threw/);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu range cut throw keeps every cell", async () => {
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		clipboardMocks.writeClipboard.mockRejectedValueOnce(new Error("denied"));
-
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert").textContent).toMatch(/threw/);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("30");
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu single-cell cut throw keeps the cell", async () => {
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		clipboardMocks.writeClipboard.mockRejectedValueOnce(new Error("denied"));
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		await flushAsync(6);
-
-		expect(screen.getByRole("alert").textContent).toMatch(/threw/);
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-
-	it("throwing Retry keeps the alert", async () => {
-		const user = userEvent.setup();
-		renderApp({ autoSave: false });
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-		expect(screen.getByRole("alert").textContent).toMatch(/rejected/);
-
-		// Clipboard still broken at the module level → Retry reports and keeps the alert.
-		clipboardMocks.writeClipboard.mockRejectedValueOnce(new Error("still denied"));
-		await user.click(screen.getByRole("button", { name: "Retry" }));
-		await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/threw/));
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Alice");
-		consoleSpy.mockRestore();
-	});
-
-	it("single-cell cut with a void clipboard result clears the cell", async () => {
-		renderApp({ autoSave: false });
-		// writeClipboard resolving void exercises the write-ok fallback branch.
-		clipboardMocks.writeClipboard.mockResolvedValueOnce(undefined);
-
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
 });
 
@@ -1546,275 +953,14 @@ describe("empty-file empty state", () => {
 
 describe("paste expansion", () => {
 	it("expands columns and appends rows when the payload overflows the grid", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		// 5-wide payload at col 1 (needs 6 cols) starting on the last row
-		// (needs 2 extra rows); second payload row is ragged (short).
-		clipboardMocks.readClipboard.mockResolvedValueOnce("A\tB\tC\tD\tE\n1\t2\n6\t7\t8\t9\t10");
-		fireEvent.mouseDown(cell(1, 1));
-		fireEvent.keyDown(cell(1, 1), { key: "v", ctrlKey: true });
-		await flushAsync();
-
-		expect(rdgProps.columns).toHaveLength(6);
-		expect((rdgProps.rows as any[])).toHaveLength(4);
-		expect((rdgProps.rows as any[])[1]?.col1).toBe("A");
-		expect((rdgProps.rows as any[])[1]?.col5).toBe("E");
-		// Ragged short row: missing cells decode as "".
-		expect((rdgProps.rows as any[])[2]?.col1).toBe("1");
-		expect((rdgProps.rows as any[])[2]?.col2).toBe("2");
-		expect((rdgProps.rows as any[])[2]?.col3).toBe("");
-		expect((rdgProps.rows as any[])[3]?.col5).toBe("10");
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
-
-// ─── Async continuations aborted by unmount (disposed guard) ─────────────────
-
-describe("unmount aborts in-flight clipboard continuations", () => {
-	it("keyboard range cut resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("keyboard single-cell cut resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("keyboard single-cell cut rejects to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: false, error: new Error("denied") });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu range cut resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu single-cell cut resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("keyboard paste resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveRead!: (v: unknown) => void;
-		clipboardMocks.readClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveRead = res; }),
-		);
-		fireEvent.keyDown(cell(0, 0), { key: "v", ctrlKey: true });
-		unmount();
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("retry resolves to a no-op after unmount", async () => {
-		const user = userEvent.setup();
-		const { unmount } = renderApp({ autoSave: false });
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		await user.click(screen.getByRole("button", { name: "Retry" }));
-		unmount();
-		await act(async () => {
-			resolveWrite({ ok: true, fallback: false });
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		const { onSave } = renderApp({ initialData: "A\nx", autoSave: true, autoSaveDelay: 0 });
+		act(() => rdgProps.onCellPaste({ row: rdgProps.rows[0], column: { idx: 0, key: "col0" } }, {clipboardData: {getData: () => "p\tq\nr\ts"}}));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(onSave.mock.calls.at(-1)?.[0]).toContain("p,q\nr,s");
 	});
 });
 
 // ─── Range + context-menu cut aborts on mid-write changes ────────────────────
-
-describe("range and context-menu cut aborts", () => {
-	async function deferredWrite() {
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		return () =>
-			act(async () => {
-				resolveWrite({ ok: true, fallback: false });
-				await Promise.resolve();
-				await Promise.resolve();
-				await new Promise((r) => setTimeout(r, 10));
-			});
-	}
-
-	it("keyboard range cut aborts when a row is deleted during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const finishWrite = await deferredWrite();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Delete row"));
-		expect(rdgProps.rows).toHaveLength(1);
-
-		await finishWrite();
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Bob");
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("25");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu range cut aborts when a cell changes during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const finishWrite = await deferredWrite();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-
-		await act(async () => {
-			const current = [...(rdgProps.rows as any[])];
-			current[0] = { ...current[0], col1: "CHANGED" };
-			rdgProps.onRowsChange?.(current, { indexes: [0], column: rdgProps.columns[1] });
-			await Promise.resolve();
-		});
-
-		await finishWrite();
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col1).toBe("CHANGED");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu range cut aborts when a row is deleted during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const finishWrite = await deferredWrite();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Delete row"));
-		expect(rdgProps.rows).toHaveLength(1);
-
-		await finishWrite();
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Bob");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu single-cell cut aborts when the value changes during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const finishWrite = await deferredWrite();
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-
-		await act(async () => {
-			const current = [...(rdgProps.rows as any[])];
-			current[0] = { ...current[0], col0: "CHANGED" };
-			rdgProps.onRowsChange?.(current, { indexes: [0], column: rdgProps.columns[0] });
-			await Promise.resolve();
-		});
-
-		await finishWrite();
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("CHANGED");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-
-	it("context-menu single-cell cut aborts when the row is deleted during the write", async () => {
-		const { onSave } = renderApp({ autoSave: false });
-		const finishWrite = await deferredWrite();
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Delete row"));
-		expect(rdgProps.rows).toHaveLength(1);
-
-		await finishWrite();
-		await flushAsync();
-		expect((rdgProps.rows as any[])[0]?.col0).toBe("Bob");
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
 
 // ─── Cell EDIT-mode key handling ─────────────────────────────────────────────
 
@@ -1951,11 +1097,9 @@ describe("small single-branch covers", () => {
 		fireEvent.click(cell(1, 2), { shiftKey: true });
 		expect(rdgProps.columns[0]?.renderCell).toBeDefined();
 
-		const { writeText } = mockClipboard(() => Promise.resolve(""), () => Promise.resolve(undefined));
-		fireEvent.keyDown(cell(0, 0), { key: "c", ctrlKey: true });
-		await flushAsync();
-		const calls = writeText.mock.calls as string[][];
-		expect(calls[calls.length - 1]?.[0] ?? "").toBe("Alice\t30\tNYC\nBob\t25\tLA");
+		const setData = vi.fn();
+		rdgProps.onCellCopy({ row: rdgProps.rows[0], column: rdgProps.columns[0] }, { clipboardData: { setData } });
+		expect(setData.mock.calls[0]?.[1]).toBe("Alice\t30\tNYC\nBob\t25\tLA");
 	});
 
 	it("shift+arrow after a plain click extends from the click anchor", () => {
@@ -1989,161 +1133,6 @@ describe("small single-branch covers", () => {
 
 // ─── Disposed + rejected/thrown continuations ────────────────────────────────
 
-describe("unmount with failing clipboard continuations", () => {
-	async function deferredOutcome() {
-		let resolveWrite!: (v: unknown) => void;
-		clipboardMocks.writeClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveWrite = res; }),
-		);
-		return (value: unknown) =>
-			act(async () => {
-				resolveWrite(value);
-				await Promise.resolve();
-				await Promise.resolve();
-				await new Promise((r) => setTimeout(r, 10));
-			});
-	}
-
-	it("keyboard range cut throws to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await finish(Promise.reject(new Error("denied")));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("keyboard range cut rejects to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await finish({ ok: false, error: new Error("denied") });
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("keyboard single-cell cut throws to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		unmount();
-		await finish(Promise.reject(new Error("denied")));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu range cut throws to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await finish(Promise.reject(new Error("denied")));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu range cut rejects to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await finish({ ok: false, error: new Error("denied") });
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu single-cell cut throws to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await finish(Promise.reject(new Error("denied")));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu single-cell cut rejects to a no-op after unmount", async () => {
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		const finish = await deferredOutcome();
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Cut"));
-		unmount();
-		await finish({ ok: false, error: new Error("denied") });
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		expect(consoleSpy).not.toHaveBeenCalled();
-		consoleSpy.mockRestore();
-	});
-
-	it("throwing retry resolves to a no-op after unmount", async () => {
-		const user = userEvent.setup();
-		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { unmount } = renderApp({ autoSave: false });
-		mockClipboard(() => Promise.resolve(""), () => Promise.reject(new Error("denied")));
-		fireEvent.keyDown(cell(0, 0), { key: "x", ctrlKey: true });
-		await flushAsync(6);
-		expect(screen.getByRole("alert")).toBeInTheDocument();
-
-		const finish = await deferredOutcome();
-		await user.click(screen.getByRole("button", { name: "Retry" }));
-		unmount();
-		await finish(Promise.reject(new Error("still denied")));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-		consoleSpy.mockRestore();
-	});
-
-	it("context-menu paste resolves to a no-op after unmount", async () => {
-		const { onSave, unmount } = renderApp({ autoSave: false });
-		let resolveRead!: (v: unknown) => void;
-		clipboardMocks.readClipboard.mockImplementation(
-			() => new Promise<unknown>((res) => { resolveRead = res; }),
-		);
-		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.contextMenu(cell(0, 0));
-		fireEvent.click(screen.getByText("Paste"));
-		unmount();
-		await act(async () => {
-			resolveRead("P\tQ");
-			await Promise.resolve();
-			await Promise.resolve();
-			await new Promise((r) => setTimeout(r, 10));
-		});
-		expect(onSave).not.toHaveBeenCalled();
-	});
-});
-
-it("a delayed cut clears the original column even when the adjacent cell has the same value", async () => {
-	renderApp({ initialData: "Group,Name\nsame,same", autoSave: false });
-	let finish!: (result: unknown) => void;
-	clipboardMocks.writeClipboard.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-	fireEvent.keyDown(cell(0, 1), { key: "x", ctrlKey: true });
-	fireEvent.contextMenu(cell(0, 0));
-	fireEvent.click(screen.getByRole("menuitem", { name: "Insert column left" }));
-	await act(async () => finish({ ok: true }));
-	expect(rdgProps.rows[0]).toMatchObject({ col0: "", col1: "same", col2: "" });
-});
-
 it("supports Home, End and wraparound in the cell menu", async () => {
 	const user = userEvent.setup();
 	renderApp();
@@ -2151,7 +1140,7 @@ it("supports Home, End and wraparound in the cell menu", async () => {
 	await user.keyboard("{End}{ArrowDown}");
 	expect(screen.getByRole("menuitem", { name: "Insert row above" })).toHaveFocus();
 	await user.keyboard("{ArrowUp}");
-	expect(screen.getByRole("menuitem", { name: "Paste" })).toHaveFocus();
+	expect(screen.getByRole("menuitem", { name: "Clear cell" })).toHaveFocus();
 	await user.keyboard("{Home}{ArrowDown}");
 	expect(screen.getByRole("menuitem", { name: "Insert row below" })).toHaveFocus();
 });
@@ -2176,4 +1165,52 @@ it("opens the keyboard cell menu on the selected row", async () => {
 	fireEvent.click(screen.getByRole("menuitem", { name: "Clear cell" }));
 	expect(cell(1, 0)).toBeEmptyDOMElement();
 	expect(cell(0, 0)).toHaveTextContent("Alice");
+});
+
+describe("native clipboard events", () => {
+	it("cuts the selected cells in one edit and restores them with Undo", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		fireEvent.mouseDown(cell(0, 0));
+		const setData = vi.fn();
+		fireEvent.cut(cell(0, 0), { clipboardData: { setData } });
+		expect(setData).toHaveBeenCalledWith("text/plain", "Alice");
+		await waitFor(() => expect(onSave).toHaveBeenCalledWith("Name,Age,City\n,30,NYC\nBob,25,LA"));
+		fireEvent.keyDown(cell(0, 0), { key: "z", ctrlKey: true });
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith(CSV_3COL));
+	});
+
+	it("preserves cells when clipboard writes are unavailable or denied", () => {
+		const { onSave } = renderApp();
+		const setData = vi.fn(() => { throw new Error("write refused"); });
+		fireEvent.cut(cell(0, 0), { clipboardData: { setData } });
+		expect(setData).toHaveBeenCalled();
+		fireEvent(cell(0, 0), new Event("cut", { bubbles: true, cancelable: true }));
+		expect(rdgProps.rows[0].col0).toBe("Alice");
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
+	it("lets text inputs handle the operating system clipboard themselves", () => {
+		renderApp();
+		const target = document.createElement("input");
+		cell(0, 0).appendChild(target);
+		const setData = vi.fn();
+		const getData = vi.fn(() => "unwanted");
+		const args = { row: rdgProps.rows[0], column: rdgProps.columns[0] };
+		fireEvent.cut(target, { clipboardData: { setData } });
+		rdgProps.onCellCopy(args, { target, clipboardData: { setData } });
+		expect(rdgProps.onCellPaste(args, { target, clipboardData: { getData } })).toBe(args.row);
+		expect(setData).not.toHaveBeenCalled();
+		expect(getData).not.toHaveBeenCalled();
+	});
+
+	it("pastes a quoted range into the last column and preserves the unrelated fields", async () => {
+		const { onSave } = renderApp({ autoSave: true, autoSaveDelay: 0 });
+		const row = rdgProps.rows[1];
+		act(() => rdgProps.onCellPaste({ row, column: { idx: 2, key: "col2" } }, {
+			clipboardData: { getData: () => '"Los Angeles"\tWest\nSeattle\tNorth' },
+			preventDefault: vi.fn(),
+		}));
+		await waitFor(() => expect(onSave).toHaveBeenCalled());
+		expect(onSave.mock.lastCall?.[0]).toContain("Bob,25,Los Angeles,West\n,,Seattle,North");
+	});
 });

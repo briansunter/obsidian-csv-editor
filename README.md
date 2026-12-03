@@ -56,7 +56,9 @@ When auto-save is off, the toolbar **Save** button writes the current grid to di
 
 ## Clipboard and draft recovery
 
-Copy and paste use the system clipboard when you invoke them. If a save fails, the editor keeps a recovery draft in vault-specific storage. It can also recover drafts left by version 1.0.0.
+Select cells and use the system Copy, Cut, or Paste command. Obsidian supplies only the text from that clipboard event. If a save fails, the editor keeps a recovery draft in vault-specific storage.
+
+If a save failed in **1.0.0** and the draft has not been recovered, install [1.0.2](https://github.com/briansunter/obsidian-csv-editor/releases/tag/1.0.2), reopen the affected CSV in its original vault, and save the recovered changes. You can then install the latest release. Version 1.0.3 and later read only vault-scoped recovery records.
 
 ## File format
 
@@ -101,7 +103,7 @@ The parser, clipboard, grid, and history modules are covered by unit tests under
 
 ## Mobile support
 
-The manifest enables the plugin on mobile. Range selection, the context menu, and clipboard shortcuts are designed for a mouse and keyboard. Touch-only editing and external clipboard behavior still need verification on iOS and Android.
+The manifest enables the plugin on mobile. Range selection and the context menu support a mouse and keyboard. Touch users can use the system editing menu when editing cell text. Touch-only editing and external clipboard behavior still need verification on iOS and Android.
 
 ## License
 

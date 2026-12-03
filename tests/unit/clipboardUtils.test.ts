@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	ROW_ID_KEY,
 	createRow,
@@ -12,9 +12,7 @@ import {
 	normalizeRange,
 	parseTSV,
 	quoteTSVCell,
-	readClipboard,
-	readClipboardText,
-	writeClipboard,
+
 	type Position,
 	type SelectionRange,
 } from "../../src/clipboardUtils";
@@ -309,57 +307,6 @@ describe("makeEmptyRow", () => {
 	it("creates row with zero columns", () => {
 		const row = makeEmptyRow(0);
 		expect(row[ROW_ID_KEY]).toBeDefined();
-	});
-});
-
-describe("writeClipboard / readClipboard", () => {
-	let clipboardText = "";
-
-	beforeEach(() => {
-		clipboardText = "";
-		Object.defineProperty(globalThis, "navigator", {
-			value: {
-				clipboard: {
-					writeText: vi.fn(async (text: string) => { clipboardText = text; }),
-					readText: vi.fn(async () => clipboardText),
-				},
-			},
-			writable: true,
-			configurable: true,
-		});
-	});
-
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
-
-	it("writes and reads from clipboard", async () => {
-		const result = await writeClipboard("hello");
-		expect(result).toEqual({ ok: true, fallback: false });
-		const read = await readClipboard();
-		expect(read).toEqual({ text: "hello", fromFallback: false });
-	});
-
-	it("falls back to in-memory buffer when clipboard.writeText fails", async () => {
-		navigator.clipboard.writeText = vi.fn().mockRejectedValue(new Error("denied"));
-		const result = await writeClipboard("fallback-value");
-		expect(result.ok).toBe(false);
-		if (!result.ok) expect(result.error).toBeInstanceOf(Error);
-		navigator.clipboard.readText = vi.fn().mockRejectedValue(new Error("denied"));
-		const read = await readClipboard();
-		expect(read).toEqual({ text: "fallback-value", fromFallback: true });
-	});
-
-	it("updates in-memory buffer when reading from clipboard succeeds", async () => {
-		await writeClipboard("value1");
-		clipboardText = "value2";
-		const read = await readClipboard();
-		expect(read).toEqual({ text: "value2", fromFallback: false });
-	});
-
-	it("readClipboardText returns just the text (legacy wrapper)", async () => {
-		await writeClipboard("hello");
-		await expect(readClipboardText()).resolves.toBe("hello");
 	});
 });
 

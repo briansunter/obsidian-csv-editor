@@ -46,7 +46,7 @@ vi.mock("../../src/CSVEditorApp", async () => {
 		store.coordinator = coordinator;
 		props.onFlushReady?.((draft?: string) => draft === undefined ? coordinator.flush() : coordinator.saveNow(draft));
 		props.onDiscardReady?.(() => coordinator.discardPending());
-		React.useEffect(() => {
+		React.useLayoutEffect(() => {
 			store.mounts += 1;
 			return () => {
 				store.unmounts += 1;
@@ -552,8 +552,8 @@ it("keeps the dirty grid when an external file cannot be reloaded", async () => 
 });
 
 it.each(["not json", '{"content":42,"savedAt":0}'])("opens disk content when persisted recovery is invalid (%s)", async (corrupt) => {
-	globalThis.localStorage.setItem(recoveryStorageKey("a.csv"), corrupt);
 	const vault = makeFakeVault();
+	vault.drafts.set(recoveryStorageKey("a.csv"), corrupt);
 	vault.seed("a.csv", "original");
 	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
 	await waitForStubContent("original");
@@ -563,36 +563,18 @@ it.each(["not json", '{"content":42,"savedAt":0}'])("opens disk content when per
 	expect(view.getIcon()).toBe("table");
 });
 
-describe("vault-scoped recovery migration", () => {
-	const path = "migrated.csv";
-	const key = recoveryStorageKey(path);
-	const draft = { content: "Name\nGedeb", savedAt: 10 };
-
-	it("moves a valid legacy draft only after the vault saves it", () => {
-		const storage = { loadLocalStorage: () => null, saveLocalStorage: vi.fn() };
-		window.localStorage.setItem(key, JSON.stringify(draft));
-		expect(readPersistedRecovery(storage, path)).toEqual(draft);
-		expect(storage.saveLocalStorage).toHaveBeenCalledWith(key, draft);
-		expect(window.localStorage.getItem(key)).toBeNull();
-	});
-
-	it("keeps a legacy draft readable when migration fails", () => {
-		window.localStorage.setItem(key, JSON.stringify(draft));
-		const storage = { loadLocalStorage: () => null, saveLocalStorage: () => { throw new Error("quota exceeded"); } };
-		expect(readPersistedRecovery(storage, path)).toEqual(draft);
-		expect(window.localStorage.getItem(key)).toBe(JSON.stringify(draft));
-		window.localStorage.removeItem(key);
-	});
-
-	it("prefers the vault copy and rejects malformed vault records", () => {
-		window.localStorage.setItem(key, JSON.stringify(draft));
-		const current = { content: "newer", savedAt: 15 };
-		const storage = { loadLocalStorage: () => current, saveLocalStorage: vi.fn() };
-		expect(readPersistedRecovery(storage, path)).toEqual(current);
-		expect(storage.saveLocalStorage).not.toHaveBeenCalled();
-		for (const invalid of [false, 1, {}, { content: "x" }, { content: "x", savedAt: "invalid" }]) {
-			expect(readPersistedRecovery({ ...storage, loadLocalStorage: () => invalid }, path)).toBeUndefined();
+describe("vault-scoped recovery", () => {
+	it("keeps the recovery record scoped to the vault and validates its shape", () => {
+		const path = "ledger.csv";
+		const draft = { content: "Name\nGedeb", savedAt: 10 };
+		const key = recoveryStorageKey(path);
+		const sourceVault = { loadLocalStorage: vi.fn(() => draft), saveLocalStorage: vi.fn() };
+		expect(readPersistedRecovery(sourceVault, path)).toEqual(draft);
+		expect(sourceVault.loadLocalStorage).toHaveBeenCalledWith(key);
+		for (const invalid of [null, false, 1, {}, { content: "x" }, { content: "x", savedAt: "invalid" }]) {
+			expect(readPersistedRecovery({ ...sourceVault, loadLocalStorage: () => invalid }, path)).toBeUndefined();
 		}
-		window.localStorage.removeItem(key);
+		const brokenVault = { ...sourceVault, loadLocalStorage: () => { throw new Error("unavailable"); } };
+		expect(readPersistedRecovery(brokenVault, path)).toBeUndefined();
 	});
 });

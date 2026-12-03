@@ -211,11 +211,7 @@ function parseTSVCore(text: string): string[][] {
  * pasting an empty clipboard stays a no-op) while trailing newlines now yield
  * a trailing `[""]` row (lossless).
  *
- * Accepts either a raw string or a `{ text }` result-shaped object as a
- * temporary bridge: `readClipboard()` now resolves a result object, and
- * passing it straight through keeps unmigrated call sites compiling and
- * working until they switch to `readClipboardText()` or
- * `decodeClipboardMatrix(result.text)`.
+ * Accepts raw text or a text payload from existing callers.
  */
 export function parseTSV(text: string | { text: string }): string[][] {
 	const raw = typeof text === "string" ? text : text.text;
@@ -243,48 +239,4 @@ export function makeEmptyRow(colCount: number): Row {
 	// An appended empty row emits colCount fields (matches the existing grid contract).
 	row[ROW_FIELD_COUNT_KEY] = String(colCount);
 	return row;
-}
-
-let inMemoryClipboard = "";
-
-/** Result of {@link writeClipboard}. `fallback: true` is unused on the
- * failure branch: the in-memory buffer unconditionally holds the text, so
- * even `{ ok: false }` leaves the data pastable inside the plugin. */
-export type ClipboardWriteResult = { ok: true; fallback: boolean } | { ok: false; error: unknown };
-
-export async function writeClipboard(text: string): Promise<ClipboardWriteResult> {
-	inMemoryClipboard = text;
-	try {
-		await navigator.clipboard.writeText(text);
-		return { ok: true, fallback: false };
-	} catch (error) {
-		// In-memory buffer is the fallback: it was already set above.
-		return { ok: false, error };
-	}
-}
-
-/** Result of {@link readClipboard}. `fromFallback` is true when the system
- * clipboard was unreadable and the text comes from the in-memory buffer. */
-export interface ClipboardReadResult {
-	text: string;
-	fromFallback: boolean;
-}
-
-export async function readClipboard(): Promise<ClipboardReadResult> {
-	try {
-		const text = await navigator.clipboard.readText();
-		inMemoryClipboard = text;
-		return { text, fromFallback: false };
-	} catch {
-		return { text: inMemoryClipboard, fromFallback: true };
-	}
-}
-
-/**
- * Legacy wrapper returning just the clipboard text (the pre-F07
- * `readClipboard` shape). New code should use {@link readClipboard} and its
- * `fromFallback` flag directly.
- */
-export async function readClipboardText(): Promise<string> {
-	return (await readClipboard()).text;
 }
