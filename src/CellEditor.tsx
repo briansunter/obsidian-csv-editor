@@ -1,5 +1,7 @@
+import { useContext, useLayoutEffect } from "react";
 import type { RenderEditCellProps } from "react-data-grid";
 import type { Row } from "./clipboardUtils";
+import { EditorCommitContext } from "./editorCommit";
 
 function focusInput(input: HTMLInputElement | null): void {
 	input?.focus();
@@ -7,6 +9,18 @@ function focusInput(input: HTMLInputElement | null): void {
 }
 
 export function CellEditor({ row, column, onRowChange, onClose }: RenderEditCellProps<Row>) {
+	const commitRef = useContext(EditorCommitContext);
+	// Expose a synchronous commit so a flush on close/quit includes the text
+	// still buffered in this editor.
+	useLayoutEffect(() => {
+		if (!commitRef) return;
+		const commit = () => onClose(true, false);
+		commitRef.current = commit;
+		return () => {
+			if (commitRef.current === commit) commitRef.current = null;
+		};
+	}, [commitRef, onClose]);
+
 	return (
 		<input
 			className="rdg-text-editor csv-cell-input"

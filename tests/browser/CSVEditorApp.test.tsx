@@ -45,6 +45,25 @@ it("filters the real grid using bottom sheet tabs", async () => {
 	await waitFor(() => expect(screen.getByText("Alice")).toBeInTheDocument());
 });
 
+it("flush commits text still open in a cell editor", async () => {
+	let flush: ((draft?: string) => Promise<void>) | undefined;
+	const { user, onSave } = renderApp({ onFlushReady: (f) => { flush = f; } });
+	await user.dblClick(screen.getByText("Alice"));
+	const input = await waitFor(() => {
+		const el = document.querySelector<HTMLInputElement>("input.csv-cell-input");
+		expect(el).not.toBeNull();
+		return el!;
+	});
+	await user.clear(input);
+	await user.type(input, "Zoe");
+	// No Enter, Tab or blur: the file closes while the editor is still open.
+	expect(onSave).not.toHaveBeenCalled();
+	await act(async () => {
+		await flush!();
+	});
+	expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\nZoe,30,NYC\nBob,25,LA");
+});
+
 // ─── Toolbar rendering ────────────────────────────────────────────────────────
 
 describe("toolbar", () => {

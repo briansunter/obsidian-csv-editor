@@ -234,16 +234,18 @@ export class CSVEditorView extends FileView {
 	async flushForQuit(): Promise<void> {
 		const file = this.activeFile;
 		if (!file || this.disposed) return;
+		// Starting the flush synchronously commits any open cell editor and
+		// starts the write, which updates pendingDraft before the stash below.
+		const flush = this.flushPending;
+		const flushing = flush ? flush() : Promise.resolve();
 		const draft = this.pendingDraft;
 		if ((this.dirty || this.saveError !== null) && draft !== null) {
 			const record: RecoveredDraft = { content: draft, savedAt: Date.now() };
 			CSVEditorView.recoveryByPath.set(file.path, { ...record });
 			writePersistedRecovery(this.app, file.path, record);
 		}
-		const flush = this.flushPending;
-		if (!flush) return;
 		try {
-			await flush();
+			await flushing;
 		} catch {
 			// saveToDisk already recorded and logged the failure; the recovery
 			// record written above keeps the draft for the next launch.

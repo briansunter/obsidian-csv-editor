@@ -16,6 +16,7 @@ import {
 	type RowsChangeData,
 	type SortColumn,
 } from "react-data-grid";
+import { EditorCommitContext } from "./editorCommit";
 import { parseCSVWithDiagnostics, serializeCSV, type CsvDiagnostic, type SerializeOptions } from "./csvParser";
 import {
 	createRow,
@@ -146,6 +147,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		selectionFocus.current = null;
 		setSelectionRange(null);
 	}, []);
+
+	const editorCommitRef = useRef<(() => void) | null>(null);
 
 	// Save coordinator: serializes onSave calls so the latest edit always wins.
 	// Settings and callbacks are fixed for the lifetime of this file view; the
@@ -435,7 +438,18 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	// Register the flush function with the parent (e.g. csvView) so it can await pending
 	// saves before unmounting. Also install a fire-and-forget fallback on unmount.
 	useEffect(() => {
-		onFlushReady?.((draft) => draft === undefined ? coordinator.flush() : coordinator.saveNow(draft));
+		onFlushReady?.((draft) => {
+			if (draft !== undefined) return coordinator.saveNow(draft);
+			// Commit text still buffered in an open cell editor so closing the
+			// file (or quitting) mid-edit does not drop it. The grid applies the
+			// commit synchronously through handleRowsChange, which schedules it.
+			try {
+				editorCommitRef.current?.();
+			} catch (error) {
+				console.error("CSV Sheet Editor could not commit the open cell editor", error);
+			}
+			return coordinator.flush();
+		});
 		onDiscardReady?.(() => {
 			coordinator.discardPending();
 		});
@@ -1226,6 +1240,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 
 	return (
+		<EditorCommitContext.Provider value={editorCommitRef}>
 		<div className="csv-editor-container" ref={attachContainer} onKeyDown={handleContainerKeyDown}>
 			<div className="csv-editor-toolbar" role="group" aria-label="Table actions">
 				<div className="csv-editor-actions">
@@ -1389,5 +1404,6 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				portalHost,
 			)}
 		</div>
+		</EditorCommitContext.Provider>
 	);
 }
