@@ -31,6 +31,20 @@ describe("SaveCoordinator held (formatting warnings)", () => {
 		expect(coordinator.isDirty()).toBe(false);
 	});
 
+	it("an edit queued behind an in-flight save is not auto-saved after holding", async () => {
+		let resolveFirst!: () => void;
+		const save = vi.fn((text: string) => text === "first" ? new Promise<void>((r) => { resolveFirst = r; }) : Promise.resolve());
+		const coordinator = new SaveCoordinator({ save, autoSave: true, autoSaveDelay: 0 });
+		const first = coordinator.saveNow("first");
+		coordinator.setHeld(true);
+		coordinator.schedule("second");
+		resolveFirst();
+		await first.catch(() => undefined);
+		await Promise.resolve();
+		expect(save).toHaveBeenCalledTimes(1);
+		expect(coordinator.isDirty()).toBe(true);
+	});
+
 	it("resuming schedules the pending edit", async () => {
 		vi.useFakeTimers();
 		const save = vi.fn(() => Promise.resolve());

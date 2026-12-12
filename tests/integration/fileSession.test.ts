@@ -1,3 +1,4 @@
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile } from "obsidian";
 import { noticeMessages } from "../mocks/obsidian";
@@ -361,6 +362,121 @@ describe("CSVEditorView shared recovery record", () => {
 	});
 });
 
+describe("CSVEditorView review-2 regressions", () => {
+	it("a draft stashed while auto-save is paused reopens still paused", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("w.csv", 'a,b\n1,27"\n');
+		const plugin = await makePlugin({ autoSave: true });
+		const view = await openFile(plugin, vault, "w.csv");
+		await waitForStubContent('a,b\n1,27"\n');
+		act(() => stubStore().props.onHoldChange(true));
+		simulateEdit('a,b\n2,"27"""\n');
+		vault.setModifyImpl(() => Promise.reject(new Error("held")));
+		await view.onUnloadFile(view.file!);
+		expect(readPersistedRecovery(view.app, "w.csv")).toMatchObject({ normalizes: true });
+
+		await openFile(plugin, vault, "w.csv");
+		await waitForStubContent('a,b\n2,"27"""\n');
+		expect(stubStore().props.pendingNormalization).toBe(true);
+	});
+
+	it("closing a pane before its file loads keeps an older session's draft", async () => {
+		const vault = makeFakeVault();
+		vault.seed("o.csv", "h\n1\n");
+		vault.drafts.set(recoveryStorageKey("o.csv"), { content: "h\n1\nold\n", savedAt: 1 });
+		vault.drafts.set(recoveryStorageKey("p.csv"), { content: "h\n1\nold2\n", savedAt: 1, owner: "csv-view-1" });
+		const plugin = await makePlugin({ autoSave: false });
+		const gate = deferred<string>();
+		vault.setReadGate(gate);
+		for (const path of ["o.csv", "p.csv"]) {
+			const file = makeFile(path);
+			const view = makeView(plugin, vault, file);
+			const loading = view.onLoadFile(file);
+			await view.onUnloadFile(file);
+			gate.resolve("h\n1\n");
+			await loading;
+		}
+		expect(readPersistedRecovery({ loadLocalStorage: (k: string) => vault.drafts.get(k) ?? null, saveLocalStorage: () => undefined } as never, "o.csv")?.content).toBe("h\n1\nold\n");
+		expect(vault.drafts.has(recoveryStorageKey("p.csv"))).toBe(true);
+	});
+
+	it("background stash commits an open cell editor before stashing", async () => {
+		const vault = makeFakeVault();
+		vault.seed("c.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "c.csv");
+		await waitForStubContent("h\n1\n");
+		stubStore().props.onCommitEditorReady(() => simulateEdit("h\ntyped\n"));
+		view.stashForBackground();
+		expect(readPersistedRecovery(view.app, "c.csv")?.content).toBe("h\ntyped\n");
+		expect(vault.writes).toHaveLength(0);
+	});
+
+	it("Cancel is remembered: no re-prompt, and presentation changes still apply", async () => {
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "a,b");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("a,b");
+		const prompt = vi.fn().mockResolvedValue("cancel");
+		view.promptSettingsSwitch = prompt;
+		simulateEdit("edited,b");
+		plugin.settings.delimiter = ";";
+		await view.refresh();
+		await view.refresh();
+		expect(prompt).toHaveBeenCalledTimes(1);
+		plugin.settings.allowColumnResize = !plugin.settings.allowColumnResize;
+		expect(await view.applyPresentationSettings()).toBe(true);
+		await vi.waitFor(() => expect(stubStore().props.allowColumnResize).toBe(plugin.settings.allowColumnResize));
+		expect(stubStore().props.delimiter).toBe(",");
+	});
+
+	it("with auto-save on, a failed pre-switch save shows the error instead of prompting", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "a,b");
+		const plugin = await makePlugin({ autoSave: true, autoSaveDelay: 2000 });
+		const view = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("a,b");
+		const prompt = vi.fn().mockResolvedValue("save");
+		view.promptSettingsSwitch = prompt;
+		simulateEdit("edited,b");
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		plugin.settings.delimiter = ";";
+		await view.refresh();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(view.hasSaveError()).toBe(true);
+	});
+
+	it("serializes prompts from several panes", async () => {
+		const vault = makeFakeVault();
+		vault.seed("a.csv", "a,b");
+		vault.seed("b.csv", "a,b");
+		const plugin = await makePlugin({ autoSave: false });
+		const first = await openFile(plugin, vault, "a.csv");
+		await waitForStubContent("a,b");
+		simulateEdit("edited,a");
+		const second = await openFile(plugin, vault, "b.csv");
+		await waitForStubContent("a,b");
+		simulateEdit("edited,b");
+		let open = 0;
+		let maxOpen = 0;
+		const prompt = async () => {
+			open++;
+			maxOpen = Math.max(maxOpen, open);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			open--;
+			return "cancel" as const;
+		};
+		first.promptSettingsSwitch = prompt;
+		second.promptSettingsSwitch = prompt;
+		plugin.settings.delimiter = ";";
+		await Promise.all([first.refresh(), second.refresh()]);
+		expect(maxOpen).toBe(1);
+	});
+});
+
 describe("CSVEditorView recovery size cap", () => {
 	it("keeps an oversized draft in memory only and tells the user", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -391,12 +507,18 @@ describe("CSVEditorView recovery size cap", () => {
 		const plugin = await makePlugin({ autoSave: false });
 		const view = await openFile(plugin, vault, "q.csv");
 		await waitForStubContent("h\n1\n");
-		(view.app as unknown as { saveLocalStorage: () => void }).saveLocalStorage = () => { throw new Error("QuotaExceededError"); };
+		vault.drafts.set(recoveryStorageKey("q.csv"), { content: "h\n1\nolder\n", savedAt: 1 });
+		(view.app as unknown as { saveLocalStorage: (k: string, v: unknown) => void }).saveLocalStorage = (k, v) => {
+			if (v !== null) throw new Error("QuotaExceededError");
+			vault.drafts.delete(k);
+		};
 		simulateEdit("h\n1\n2\n");
 		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
 		await view.onUnloadFile(view.file!);
 		expect(CSVEditorView.recoveryByPath.get("q.csv")?.content).toBe("h\n1\n2\n");
 		expect(noticeMessages[0]).toMatch(/could not be stored/);
+		// The older draft is removed so it cannot resurface on restart.
+		expect(vault.drafts.has(recoveryStorageKey("q.csv"))).toBe(false);
 	});
 });
 
@@ -788,7 +910,7 @@ it("Save and switch: saves the edits, then applies the delimiter (a failed save 
 	expect(await view.applyPresentationSettings()).toBe(false);
 	vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
 	await view.refresh();
-	expect(prompt).toHaveBeenCalledWith("a.csv");
+	expect(prompt).toHaveBeenCalledWith("a.csv", false);
 	await vi.waitFor(() => expect(stubStore().props.saveError).toBeInstanceOf(Error));
 	expect(stubStore().props.delimiter).toBe(",");
 	expect(view.getPendingDraft()).toBe("edited,b");

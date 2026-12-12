@@ -10,17 +10,20 @@ export class SettingsSwitchModal extends Modal {
 	private choice: SettingsSwitchChoice = "cancel";
 	private readonly resolve: (choice: SettingsSwitchChoice) => void;
 	private readonly fileName: string;
+	private readonly normalizes: boolean;
 
-	constructor(app: App, fileName: string, resolve: (choice: SettingsSwitchChoice) => void) {
+	constructor(app: App, fileName: string, resolve: (choice: SettingsSwitchChoice) => void, normalizes = false) {
 		super(app);
 		this.fileName = fileName;
+		this.normalizes = normalizes;
 		this.resolve = resolve;
 	}
 
 	onOpen(): void {
 		this.titleEl.setText("Unsaved changes");
 		this.contentEl.createEl("p", {
-			text: `${this.fileName} has unsaved changes. The new delimiter or header setting changes how the file is read.`,
+			text: `${this.fileName} has unsaved changes. The new delimiter or header setting changes how the file is read.` +
+				(this.normalizes ? " This file has formatting issues, so saving also rewrites them in standard CSV form." : ""),
 		});
 		new Setting(this.contentEl)
 			.addButton((button) => button.setButtonText("Cancel").onClick(() => this.pick("cancel")))
@@ -39,6 +42,6 @@ export class SettingsSwitchModal extends Modal {
 	}
 }
 
-export function promptSettingsSwitch(app: App, fileName: string): Promise<SettingsSwitchChoice> {
-	return new Promise((resolve) => new SettingsSwitchModal(app, fileName, resolve).open());
+export function promptSettingsSwitch(app: App, fileName: string, normalizes = false): Promise<SettingsSwitchChoice> {
+	return new Promise((resolve) => new SettingsSwitchModal(app, fileName, resolve, normalizes).open());
 }

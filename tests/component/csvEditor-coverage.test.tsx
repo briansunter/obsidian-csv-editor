@@ -676,6 +676,39 @@ describe("diagnostics banner", () => {
 		vi.useRealTimers();
 	});
 
+	it("a recovered draft that still needs normalizing stays paused until Save anyway", async () => {
+		const user = userEvent.setup();
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		const onHoldChange = vi.fn();
+		render(
+			<CSVEditorApp initialData={'a,b\n2,"27"""\n'} delimiter="," autoSave={true} autoSaveDelay={0}
+				allowColumnResize={true} firstRowIsHeader={true} onSave={onSave}
+				pendingNormalization={true} onHoldChange={onHoldChange} />,
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert.textContent).toMatch(/recovered changes were made to a file with formatting issues/);
+		expect(alert.textContent).toMatch(/Auto-save is paused/);
+		expect(onHoldChange).toHaveBeenLastCalledWith(true);
+		await user.click(screen.getByRole("button", { name: "Save anyway" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(onHoldChange).toHaveBeenLastCalledWith(false));
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("an explicit draft save (conflict overwrite) clears the warnings and resumes auto-save", async () => {
+		let flush: ((draft?: string) => Promise<void>) | undefined;
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		render(
+			<CSVEditorApp initialData={'a,b\n1,27"\n'} delimiter="," autoSave={true} autoSaveDelay={0}
+				allowColumnResize={true} firstRowIsHeader={true} onSave={onSave}
+				onFlushReady={(f) => { flush = f; }} />,
+		);
+		expect(screen.getByRole("alert").textContent).toMatch(/formatting issue/);
+		await act(async () => { await flush!('a,b\n1,"27"""\n'); });
+		expect(onSave).toHaveBeenCalledWith('a,b\n1,"27"""\n');
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
 	it("Escape or the backdrop closes the confirmation without saving", async () => {
 		const user = userEvent.setup();
 		const onSave = vi.fn().mockResolvedValue(undefined);

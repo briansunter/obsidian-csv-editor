@@ -54,7 +54,7 @@ Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous r
 | **Auto-save delay** | `300 ms` | Debounce delay for auto-save (100–2000 ms). |
 | **Column resizing** | `on` | Allow column widths to be resized by dragging. Mobile users may want to disable this. |
 
-When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand. If you change **Delimiter** or **First row is header** while a file has unsaved edits and auto-save is off, the editor asks whether to save and switch, discard and switch, or cancel.
+When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand. If you change **Delimiter** or **First row is header** while a file has edits that were not saved (auto-save off or paused), the editor asks whether to save and switch, discard and switch, or cancel. Cancel keeps that file on its current settings until you reopen it.
 
 ## Clipboard and draft recovery
 

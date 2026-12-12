@@ -75,9 +75,9 @@ export class SaveCoordinator {
 	async saveNow(text: string): Promise<void> {
 		this.clearTimer();
 		this.pending = text;
-		this.pendingSeq++;
+		const requestSeq = ++this.pendingSeq;
 		this.onDirtyChange?.(true);
-		await this.drain();
+		await this.drain(requestSeq);
 	}
 
 	/** Wait until the latest pending snapshot (and any in-flight save) completes. */
@@ -186,7 +186,7 @@ export class SaveCoordinator {
 		void promise.then(
 			() => {
 				this.inFlight = null;
-				if (this.pending !== null) {
+				if (this.pending !== null && !this.held) {
 					this.kick();
 				}
 			},
@@ -203,7 +203,7 @@ export class SaveCoordinator {
 	 * snapshot is cleared. Rethrows the first failure (pending stays dirty) so
 	 * saveNow / flush reject instead of swallowing the error.
 	 */
-	private async drain(): Promise<void> {
+	private async drain(requestSeq?: number): Promise<void> {
 		for (;;) {
 			const current = this.inFlight;
 			if (current !== null) {
@@ -222,6 +222,9 @@ export class SaveCoordinator {
 				}
 			}
 			if (this.pending === null) return;
+			// While held, an explicit saveNow writes its own request only; a
+			// newer edit made after it stays dirty until the hold is lifted.
+			if (this.held && requestSeq !== undefined && this.pendingSeq !== requestSeq) return;
 			this.kick();
 		}
 	}

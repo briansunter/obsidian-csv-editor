@@ -64,6 +64,15 @@ interface CSVEditorAppProps {
 	onResolveConflict?: (action: "reload" | "overwrite" | "keep") => void;
 	onDismissNotices?: () => void;
 	onDiscardRecovery?: () => void;
+	/** Reports whether auto-save is paused for formatting warnings. */
+	onHoldChange?: (held: boolean) => void;
+	/** Called once on mount with a function that commits an open cell editor without saving. */
+	onCommitEditorReady?: (commit: () => void) => void;
+	/**
+	 * The content is a recovered draft of a file that had formatting warnings:
+	 * keep auto-save paused until the user chooses Save anyway.
+	 */
+	pendingNormalization?: boolean;
 }
 
 interface ContextMenuState {
@@ -84,7 +93,7 @@ export function normalizeSummary(diagnostics: readonly CsvDiagnostic[]): string 
 	return `Saving rewrites the file in standard CSV form: ${effects.join("; ")}.`;
 }
 
-export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices, onDiscardRecovery }: CSVEditorAppProps) {
+export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices, onDiscardRecovery, onHoldChange, onCommitEditorReady, pendingNormalization = false }: CSVEditorAppProps) {
 	const parsedCSV = useMemo(() => parseCSVWithDiagnostics(initialData, delimiter, { firstRowIsHeader }), [delimiter, initialData, firstRowIsHeader]);
 	// Preserve the original file's encoding and line-structure metadata on save.
 	const serializeOptions = useMemo<SerializeOptions>(
@@ -269,10 +278,18 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 
 	// Pause auto-save while the file has formatting warnings, so a save never
 	// normalizes it without the user asking.
-	const hasFormattingWarnings = csvDiagnostics.length > 0;
+	const [normalizationPending, setNormalizationPending] = useState(pendingNormalization);
+	const hasFormattingWarnings = csvDiagnostics.length > 0 || normalizationPending;
 	useEffect(() => {
 		coordinator.setHeld(hasFormattingWarnings);
+		onHoldChange?.(hasFormattingWarnings);
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- Report hold transitions only; the callback identity changes on every parent render.
 	}, [coordinator, hasFormattingWarnings]);
+	/** A file normalized by an explicit save no longer has warnings: resume auto-save. */
+	const markNormalized = useCallback(() => {
+		setCsvDiagnostics([]);
+		setNormalizationPending(false);
+	}, []);
 
 	const renderedColumns = useMemo(
 		() =>
@@ -339,8 +356,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const saveAnyway = useCallback(async () => {
 		setConfirmingNormalize(false);
 		setNormalizeConfirmed(true);
-		if (await saveNow()) setCsvDiagnostics([]);
-	}, [saveNow]);
+		if (await saveNow()) markNormalized();
+	}, [markNormalized, saveNow]);
+
+	const cancelNormalize = useCallback(() => setConfirmingNormalize(false), []);
 
 	/** Toolbar / retry save: confirms once before normalizing a file with warnings. */
 	const requestManualSave = useCallback(() => {
@@ -492,8 +511,17 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	// Register the flush function with the parent (e.g. csvView) so it can await pending
 	// saves before unmounting. Also install a fire-and-forget fallback on unmount.
 	useEffect(() => {
+		onCommitEditorReady?.(() => {
+			try {
+				editorCommitRef.current?.();
+			} catch (error) {
+				console.error("CSV Sheet Editor could not commit the open cell editor", error);
+			}
+		});
 		onFlushReady?.((draft) => {
-			if (draft !== undefined) return coordinator.saveNow(draft);
+			// An explicit save of the draft (conflict overwrite, Save and
+			// switch) normalizes the file like Save anyway does.
+			if (draft !== undefined) return coordinator.saveNow(draft).then(markNormalized);
 			// Commit text still buffered in an open cell editor so closing the
 			// file (or quitting) mid-edit does not drop it. The grid applies the
 			// commit synchronously through handleRowsChange, which schedules it.
@@ -1346,7 +1374,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			{hasFormattingWarnings && (
 				<div className="csv-diagnostics-warning" role="alert">
 					<span>
-						Found {csvDiagnostics.length} formatting {csvDiagnostics.length === 1 ? "issue" : "issues"} in this file.
+						{csvDiagnostics.length > 0
+							? `Found ${csvDiagnostics.length} formatting ${csvDiagnostics.length === 1 ? "issue" : "issues"} in this file.`
+							: "These recovered changes were made to a file with formatting issues."}
 						{autoSave ? " Auto-save is paused for this file." : ""} {normalizeSummary(csvDiagnostics)}
 						{csvDiagnostics.slice(0, 3).map((d, i) => (
 							<span key={i}>
@@ -1455,7 +1485,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			{portalHost && confirmingNormalize && createPortal(
 				<NormalizeConfirmDialog
 					summary={`This file has formatting issues. ${normalizeSummary(csvDiagnostics)}`}
-					onCancel={() => setConfirmingNormalize(false)}
+					onCancel={cancelNormalize}
 					onConfirm={() => void saveAnyway()}
 				/>,
 				portalHost,

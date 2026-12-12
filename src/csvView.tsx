@@ -23,6 +23,8 @@ export interface RecoveredDraft {
 	savedAt: number;
 	/** View that wrote the record; only it may clear the record without a matching save. */
 	owner?: string;
+	/** The draft was made while the file had formatting warnings (auto-save paused). */
+	normalizes?: boolean;
 }
 
 /**
@@ -50,7 +52,8 @@ export function readPersistedRecovery(app: DraftStorage, path: string): Recovere
 		if (!value || typeof value !== "object" || !("content" in value) || !("savedAt" in value)
 			|| typeof value.content !== "string" || typeof value.savedAt !== "number") return undefined;
 		const owner = "owner" in value && typeof value.owner === "string" ? value.owner : undefined;
-		return { content: value.content, savedAt: value.savedAt, ...(owner ? { owner } : {}) };
+		const normalizes = "normalizes" in value && value.normalizes === true;
+		return { content: value.content, savedAt: value.savedAt, ...(owner ? { owner } : {}), ...(normalizes ? { normalizes } : {}) };
 	} catch {
 		return undefined;
 	}
@@ -66,12 +69,23 @@ function writePersistedRecovery(app: DraftStorage, path: string, draft: Recovere
 		app.saveLocalStorage(recoveryStorageKey(path), draft);
 		return "saved";
 	} catch {
-		// The in-memory copy remains available when storage is full or unavailable.
+		// The in-memory copy remains available when storage is full or
+		// unavailable. Remove an older draft so it cannot resurface on restart.
+		if (draft !== null) {
+			try {
+				app.saveLocalStorage(recoveryStorageKey(path), null);
+			} catch {
+				// Nothing more can be done; the in-memory copy remains.
+			}
+		}
 		return "failed";
 	}
 }
 
-let nextViewId = 0;
+/** Unique across restarts, so a new pane never matches an old owner id. */
+function createViewId(): string {
+	return `csv-view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 /** Settings snapshot captured per render; used to detect live-appliable changes. */
 interface RenderedSettings {
@@ -103,7 +117,17 @@ export class CSVEditorView extends FileView {
 	private root: Root | null = null;
 	private plugin: CSVEditorPlugin;
 	/** Identifies this pane as the owner of recovery records it writes. */
-	private readonly viewId = `csv-view-${++nextViewId}`;
+	private readonly viewId = createViewId();
+	/** True while the App reports auto-save paused for formatting warnings. */
+	private held = false;
+	/** Passed to the App when rendering a recovered draft that still needs normalizing. */
+	private pendingNormalization = false;
+	/** Commits an open cell editor without saving; provided by the App. */
+	private commitEditor: (() => void) | null = null;
+	/** Reinterpreting settings the user declined to switch to (Cancel). */
+	private declinedSettings: { delimiter: string; firstRowIsHeader: boolean } | null = null;
+	/** Serializes settings-switch prompts across panes. */
+	private static promptQueue: Promise<unknown> = Promise.resolve();
 	/** Paths already warned about an unpersistable recovery copy this session. */
 	private recoveryWarned = new Set<string>();
 	/** Monotonically increasing token used to discard stale async reads. */
@@ -136,8 +160,8 @@ export class CSVEditorView extends FileView {
 	/** Incremented on every onDirtyChange(true); guards refresh against edits. */
 	private localRevision = 0;
 	/** Asks how to handle unsaved edits before a reinterpreting settings change. Replaceable in tests. */
-	promptSettingsSwitch: (fileName: string) => Promise<SettingsSwitchChoice> = (fileName) =>
-		promptSettingsSwitch(this.app, fileName);
+	promptSettingsSwitch: (fileName: string, normalizes: boolean) => Promise<SettingsSwitchChoice> = (fileName, normalizes) =>
+		promptSettingsSwitch(this.app, fileName, normalizes);
 	/** Settings the current root was rendered with; null before the first render. */
 	private renderedSettings: RenderedSettings | null = null;
 	/**
@@ -159,7 +183,12 @@ export class CSVEditorView extends FileView {
 	 * owned by this pane. Panes on the same file share one record per path.
 	 */
 	private stashRecovery(path: string, content: string): void {
-		const record: RecoveredDraft = { content, savedAt: Date.now(), owner: this.viewId };
+		const record: RecoveredDraft = {
+			content,
+			savedAt: Date.now(),
+			owner: this.viewId,
+			...(this.held || this.pendingNormalization ? { normalizes: true } : {}),
+		};
 		CSVEditorView.recoveryByPath.set(path, { ...record });
 		const result = writePersistedRecovery(this.app, path, record);
 		if (result === "saved") {
@@ -184,7 +213,7 @@ export class CSVEditorView extends FileView {
 		const memory = CSVEditorView.recoveryByPath.get(path);
 		const persisted = readPersistedRecovery(this.app, path);
 		const removable = (record: RecoveredDraft | undefined) =>
-			record !== undefined && (record.owner === undefined || record.owner === this.viewId || record.content === diskContent);
+			record !== undefined && (record.owner === this.viewId || record.content === diskContent);
 		if (memory && removable(memory)) CSVEditorView.recoveryByPath.delete(path);
 		if (persisted && removable(persisted)) writePersistedRecovery(this.app, path, null);
 	}
@@ -246,7 +275,11 @@ export class CSVEditorView extends FileView {
 			const claimed: RecoveredDraft = { ...recovered, owner: this.viewId };
 			CSVEditorView.recoveryByPath.set(file.path, { ...claimed });
 			writePersistedRecovery(this.app, file.path, claimed);
-			this.renderApp(file, recovered.content, { clearConflict: true, recoveryNotice: notice });
+			this.renderApp(file, recovered.content, {
+				clearConflict: true,
+				recoveryNotice: notice,
+				pendingNormalization: recovered.normalizes === true,
+			});
 			this.localRevision++;
 			this.dirty = true;
 			this.pendingDraft = recovered.content;
@@ -337,6 +370,13 @@ export class CSVEditorView extends FileView {
 	stashForBackground(): void {
 		const file = this.activeFile;
 		if (!file || this.disposed) return;
+		// Commit text still open in a cell editor first; with auto-save off this
+		// only marks the grid dirty, it never writes.
+		try {
+			this.commitEditor?.();
+		} catch {
+			// Logged by the App; stash whatever draft exists.
+		}
 		const draft = this.pendingDraft;
 		if ((this.dirty || this.saveError !== null) && draft !== null) {
 			this.stashRecovery(file.path, draft);
@@ -357,6 +397,11 @@ export class CSVEditorView extends FileView {
 		const cur = this.plugin.settings;
 		const reinterprets = prev !== null &&
 			(prev.delimiter !== cur.delimiter || prev.firstRowIsHeader !== cur.firstRowIsHeader);
+		const declined = this.declinedSettings;
+		if (reinterprets && declined && declined.delimiter === cur.delimiter && declined.firstRowIsHeader === cur.firstRowIsHeader) {
+			// The user already chose to keep editing with the old settings.
+			return;
+		}
 		if (reinterprets && prev && this.file) {
 			// Auto-save on: write pending edits first, as before. Auto-save off
 			// (or a save that cannot run): never save silently; ask instead.
@@ -367,12 +412,22 @@ export class CSVEditorView extends FileView {
 					// Already logged inside flush
 				}
 				if (this.disposed) return;
+				// A failed save or a conflict is already on screen; let the user
+				// resolve it before switching.
+				if (this.saveError !== null || this.conflict !== null) return;
 			}
 			if (this.dirty) {
 				const file = this.file;
-				const choice = await this.promptSettingsSwitch(file.name);
+				const normalizes = this.held;
+				// One prompt at a time across panes.
+				const turn = CSVEditorView.promptQueue.then(() => this.promptSettingsSwitch(file.name, normalizes));
+				CSVEditorView.promptQueue = turn.catch(() => undefined);
+				const choice = await turn;
 				if (this.disposed || this.activeFile !== file) return;
-				if (choice === "cancel") return;
+				if (choice === "cancel") {
+					this.declinedSettings = { delimiter: cur.delimiter, firstRowIsHeader: cur.firstRowIsHeader };
+					return;
+				}
 				if (choice === "discard") {
 					await this.reloadFromDisk(file);
 					return;
@@ -436,15 +491,19 @@ export class CSVEditorView extends FileView {
 		const prev = this.renderedSettings;
 		if (!prev) return false;
 		const cur = this.plugin.settings;
+		// A reinterpreting change the user declined (Cancel) stays declined:
+		// keep the file's current delimiter/header mode and apply the rest.
+		const declined = this.declinedSettings;
+		const keepsDeclined = declined !== null &&
+			declined.delimiter === cur.delimiter && declined.firstRowIsHeader === cur.firstRowIsHeader;
 		if (
-			cur.delimiter !== prev.delimiter ||
-			cur.firstRowIsHeader !== prev.firstRowIsHeader ||
+			(!keepsDeclined && (cur.delimiter !== prev.delimiter || cur.firstRowIsHeader !== prev.firstRowIsHeader)) ||
 			cur.autoSave !== prev.autoSave ||
 			cur.autoSaveDelay !== prev.autoSaveDelay
 		) {
 			return false;
 		}
-		this.renderedSettings = { ...cur };
+		this.renderedSettings = { ...cur, delimiter: prev.delimiter, firstRowIsHeader: prev.firstRowIsHeader };
 		this.pushStateToApp();
 		return true;
 	}
@@ -533,6 +592,14 @@ export class CSVEditorView extends FileView {
 				saveError={this.saveError}
 				conflictDiskContent={this.conflict?.diskContent ?? null}
 				recoveryNotice={this.recoveryNotice}
+				pendingNormalization={this.pendingNormalization}
+				onHoldChange={(held) => {
+					this.held = held;
+					if (!held) this.pendingNormalization = false;
+				}}
+				onCommitEditorReady={(commit) => {
+					this.commitEditor = commit;
+				}}
 				onSave={async (csvText) => {
 					await this.saveToDisk(file, csvText);
 				}}
@@ -576,7 +643,15 @@ export class CSVEditorView extends FileView {
 	}
 
 	/** Mounts (or re-mounts) the React app with the given initial content. */
-	private renderApp(file: TFile, content: string, opts?: { clearConflict?: boolean; recoveryNotice?: string | null }): void {
+	private renderApp(
+		file: TFile,
+		content: string,
+		opts?: { clearConflict?: boolean; recoveryNotice?: string | null; pendingNormalization?: boolean },
+	): void {
+		this.pendingNormalization = opts?.pendingNormalization ?? false;
+		this.declinedSettings = null;
+		this.held = this.pendingNormalization;
+		this.commitEditor = null;
 		this.sessionId++;
 		if (opts?.clearConflict) {
 			this.conflict = null;
