@@ -59,8 +59,10 @@ export interface ParseResult extends CSVParsed {
  * @param raw           Raw CSV text.
  * @param fallback      Delimiter to return when detection is inconclusive.
  */
-export function sniffDelimiter(raw: string, fallback = ","): string {
+export function sniffDelimiter(input: string, fallback = ","): string {
 	const candidates = [",", ";", "	", "|"] as const;
+	// A leading BOM would otherwise hide a quote that opens the first field.
+	const raw = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
 
 	// Split into at most 10 non-empty logical records for sniffing. Newlines
 	// inside quoted fields are part of the record and must not reset delimiter
@@ -71,16 +73,19 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 	for (let i = 0; i <= raw.length && lines.length < 10; i++) {
 		const ch = raw[i];
 
-		if (ch === '"') {
-			if (inQuotes && raw[i + 1] === '"') {
-				i++;
-			} else {
-				inQuotes = !inQuotes;
+		if (inQuotes) {
+			if (ch === '"') {
+				if (raw[i + 1] === '"') i++;
+				else inQuotes = false;
 			}
 			continue;
 		}
+		if (ch === '"' && opensQuotedField(raw, i, candidates)) {
+			inQuotes = true;
+			continue;
+		}
 
-		if (!inQuotes && (ch === "\n" || ch === "\r" || i === raw.length)) {
+		if (ch === "\n" || ch === "\r" || i === raw.length) {
 			// Keep the raw slice for counting so leading/trailing tabs (or
 			// other whitespace) still count as delimiter evidence; only the
 			// blank-line predicate trims.
@@ -115,7 +120,7 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
 						inQuotes = false;
 					}
 				}
-			} else if (ch === '"') {
+			} else if (ch === '"' && opensQuotedField(line, i, [delimiter])) {
 				inQuotes = true;
 			} else if (ch === delimiter) {
 				count++;
@@ -166,9 +171,9 @@ export function sniffDelimiter(raw: string, fallback = ","): string {
  * - text after a closing quote before the next delimiter/newline (e.g. `"a"x`).
  *
  * Diagnostics are observational only: the returned matrix is normalized
- * exactly as {@link parseCSV} produces (quotes toggle, stray suffixes fold
- * into the cell). A single offset may yield more than one diagnostic when
- * several rules apply (e.g. `"a""b"`).
+ * exactly as {@link parseCSV} produces (a quote after field content is kept
+ * as a literal character, stray text after a closing quote folds into the
+ * cell).
  */
 export function parseCSVWithDiagnostics(
 	raw: string,
@@ -184,7 +189,7 @@ export function parseCSVWithDiagnostics(
 	// Detect the first record separator outside quoted fields. This preserves
 	// old-Mac CR files and avoids mistaking a newline embedded in a quoted cell
 	// for the file's line-ending style.
-	const eol = detectEol(body);
+	const eol = detectEol(body, delimiter);
 
 	// Detect trailing newline before stripping
 	const trailingNewline = body.length > 0 && (body.endsWith("\n") || body.endsWith("\r"));
@@ -274,25 +279,20 @@ function parseCSVMatrixWithDiagnostics(
 		}
 
 		if (ch === '"') {
-			if (afterClosingQuote) {
-				// A quote opening right after a close (e.g. `"a""b"`) is both
-				// stray text after the close and a mid-field quote; report the
-				// former here and the latter below.
-				diagnostics.push({
-					record: rows.length - 1,
-					field: rows[rows.length - 1]!.length,
-					offset: i,
-					message: "text after closing quote before delimiter or newline",
-				});
-				afterClosingQuote = false;
-			}
 			if (currentField.length > 0) {
+				// RFC 4180 only allows quotes around a whole field. Like Excel,
+				// Python's csv and Papaparse, keep a quote that appears after
+				// field content as a literal character (e.g. `27" monitor`)
+				// instead of opening a quoted region that would drop the quote
+				// and swallow following delimiters and rows.
 				diagnostics.push({
 					record: rows.length - 1,
 					field: rows[rows.length - 1]!.length,
 					offset: i,
 					message: "quote inside unquoted field",
 				});
+				currentField += ch;
+				continue;
 			}
 			inQuotes = true;
 			quoteOpenOffset = i;
@@ -392,21 +392,33 @@ export function serializeCSV(
 	return bom + (trailingNewline ? body + eol : body);
 }
 
-function detectEol(raw: string): CsvEol {
+/**
+ * True when a quote at `i` opens a quoted field, i.e. it is the first
+ * character of a field (start of input, or right after a line break or one
+ * of `delimiters`). Mirrors the parser: mid-field quotes are literal.
+ */
+function opensQuotedField(raw: string, i: number, delimiters: readonly string[]): boolean {
+	if (i === 0) return true;
+	const prev = raw[i - 1]!;
+	return prev === "\n" || prev === "\r" || delimiters.includes(prev);
+}
+
+function detectEol(raw: string, delimiter: string): CsvEol {
 	let inQuotes = false;
 
 	for (let i = 0; i < raw.length; i++) {
 		const ch = raw[i];
-		if (ch === '"') {
-			if (inQuotes && raw[i + 1] === '"') {
-				i++;
-			} else {
-				inQuotes = !inQuotes;
+		if (inQuotes) {
+			if (ch === '"') {
+				if (raw[i + 1] === '"') i++;
+				else inQuotes = false;
 			}
 			continue;
 		}
-
-		if (inQuotes) continue;
+		if (ch === '"' && opensQuotedField(raw, i, [delimiter])) {
+			inQuotes = true;
+			continue;
+		}
 		if (ch === "\r") return raw[i + 1] === "\n" ? "\r\n" : "\r";
 		if (ch === "\n") return "\n";
 	}

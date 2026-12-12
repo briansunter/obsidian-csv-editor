@@ -93,9 +93,9 @@ describe("malformed input diagnostics (lenient parser contract)", () => {
 		expect(parsed.rows).toEqual([]);
 	});
 
-	it("stray quote mid-field: toggles quoted mode without throwing", () => {
+	it("stray quote mid-field: kept as a literal character", () => {
 		const parsed = parseCSV('a"b,c', ",");
-		expect(parsed.headers).toEqual(["ab,c"]);
+		expect(parsed.headers).toEqual(['a"b', "c"]);
 	});
 
 	it("text after a closing quote: merges the suffix into the same field", () => {

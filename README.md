@@ -66,6 +66,8 @@ If a save failed in **1.0.0** and the draft has not been recovered, install [1.0
 
 CSVs are parsed and re-serialized with semantic round-trip guarantees. The detected delimiter, EOL style (`LF`, `CRLF`, or `CR`), trailing-newline presence, UTF-8 BOM, and jagged row widths are preserved when the data is unchanged. Serialization canonicalizes optional quotes around plain fields; fields containing the delimiter, double-quote, or newlines are quoted using RFC 4180 rules, with embedded quotes doubled.
 
+A double quote that appears after other text in an unquoted field (for example `27" monitor`) is kept as a literal character, as in Excel and most CSV libraries. The editor shows a formatting warning for it, and a save writes that field in quoted form.
+
 The plugin preserves your column count: if some rows have fewer fields than the header, missing cells render as empty.
 
 When **First row is header** is on (default), the first row is the header / column names. When it is off, every row is data, the grid shows generated column names ("Column N"), and the saved file omits the header line.

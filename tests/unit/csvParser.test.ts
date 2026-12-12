@@ -614,9 +614,29 @@ describe("parseCSVWithDiagnostics", () => {
 		]);
 	});
 
+	it("keeps mid-field quotes literal instead of swallowing later rows", () => {
+		const raw = 'item,size\nMonitor,27"\nDesk,60\n';
+		const parsed = parseCSV(raw, ",");
+		expect(parsed.rows).toEqual([["Monitor", '27"'], ["Desk", "60"]]);
+		expect(parseCSV('a,b\n1,a"b"c\n', ",").rows).toEqual([["1", 'a"b"c']]);
+		// The value survives a save (quoted per RFC 4180) and reopens unchanged.
+		const saved = serializeCSV(parsed.headers, parsed.rows, ",", parsed);
+		expect(saved).toBe('item,size\nMonitor,"27"""\nDesk,60\n');
+		expect(parseCSV(saved, ",").rows).toEqual(parsed.rows);
+	});
+
+	it("detects CRLF past a mid-field quote", () => {
+		expect(parseCSV('item,27" tv\r\nother,10\r\n', ",").eol).toBe("\r\n");
+	});
+
+	it("sniffs the delimiter past a mid-field quote and after a BOM", () => {
+		expect(sniffDelimiter('a;27" tv;x\nb;10;y\n')).toBe(";");
+		expect(sniffDelimiter('\uFEFF"a,b";c\n"d,e";f\n')).toBe(";");
+	});
+
 	it("detects a quote inside an unquoted field", () => {
 		const result = parseCSVWithDiagnostics('a"b,c', ",");
-		expect(result.headers).toEqual(["ab,c"]);
+		expect(result.headers).toEqual(['a"b', "c"]);
 		expect(result.diagnostics).toContainEqual({
 			record: 0,
 			field: 0,
