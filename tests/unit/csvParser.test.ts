@@ -634,6 +634,17 @@ describe("parseCSVWithDiagnostics", () => {
 		expect(sniffDelimiter('\uFEFF"a,b";c\n"d,e";f\n')).toBe(";");
 	});
 
+	it("sniffs ; and tab files whose fields contain a comma before a quote", () => {
+		expect(sniffDelimiter('item;note\ntv;foo,"bar\ndesk;60\n')).toBe(";");
+		expect(sniffDelimiter('id\tquote\n1\the said,"hi\n2\tok\n')).toBe("\t");
+	});
+
+	it("splits a quote after a space following the delimiter (RFC 4180, as Excel and Python csv)", () => {
+		// Spaces are field content, so the quote is not at the field start.
+		const parsed = parseCSV('name, note\nAlice, "hello, world"\n', ",");
+		expect(parsed.rows).toEqual([["Alice", ' "hello', ' world"']]);
+	});
+
 	it("detects a quote inside an unquoted field", () => {
 		const result = parseCSVWithDiagnostics('a"b,c', ",");
 		expect(result.headers).toEqual(['a"b', "c"]);

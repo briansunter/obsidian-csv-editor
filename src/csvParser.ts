@@ -64,49 +64,44 @@ export function sniffDelimiter(input: string, fallback = ","): string {
 	// A leading BOM would otherwise hide a quote that opens the first field.
 	const raw = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
 
-	// Split into at most 10 non-empty logical records for sniffing. Newlines
-	// inside quoted fields are part of the record and must not reset delimiter
-	// detection state.
-	const lines: string[] = [];
-	let lineStart = 0;
-	let inQuotes = false;
-	for (let i = 0; i <= raw.length && lines.length < 10; i++) {
-		const ch = raw[i];
-
-		if (inQuotes) {
-			if (ch === '"') {
-				if (raw[i + 1] === '"') i++;
-				else inQuotes = false;
+	/**
+	 * Split into at most 10 non-empty logical records, treating `delimiter`
+	 * as the field separator. Newlines inside quoted fields are part of the
+	 * record; a quote only opens a field at its start (mid-field quotes are
+	 * literal, as in the parser). An unterminated quote ends at EOF.
+	 */
+	function splitRecords(delimiter: string): string[] {
+		const lines: string[] = [];
+		let lineStart = 0;
+		let inQuotes = false;
+		for (let i = 0; i <= raw.length && lines.length < 10; i++) {
+			const ch = raw[i];
+			if (inQuotes && i < raw.length) {
+				if (ch === '"') {
+					if (raw[i + 1] === '"') i++;
+					else inQuotes = false;
+				}
+				continue;
 			}
-			continue;
+			if (ch === '"' && opensQuotedField(raw, i, [delimiter])) {
+				inQuotes = true;
+				continue;
+			}
+			if (ch === "\n" || ch === "\r" || i === raw.length) {
+				// Keep the raw slice for counting so leading/trailing tabs (or
+				// other whitespace) still count as delimiter evidence; only the
+				// blank-line predicate trims.
+				const slice = raw.slice(lineStart, i);
+				if (slice.trim().length > 0) lines.push(slice);
+				// Skip CRLF
+				if (ch === "\r" && raw[i + 1] === "\n") i++;
+				lineStart = i + 1;
+			}
 		}
-		if (ch === '"' && opensQuotedField(raw, i, candidates)) {
-			inQuotes = true;
-			continue;
-		}
-
-		if (ch === "\n" || ch === "\r" || i === raw.length) {
-			// Keep the raw slice for counting so leading/trailing tabs (or
-			// other whitespace) still count as delimiter evidence; only the
-			// blank-line predicate trims.
-			const slice = raw.slice(lineStart, i);
-			if (slice.trim().length > 0) lines.push(slice);
-			// Skip CRLF
-			if (ch === "\r" && raw[i + 1] === "\n") i++;
-			lineStart = i + 1;
-		}
+		return lines;
 	}
 
-	if (lines.length === 0) return fallback;
-
-	// A single non-empty logical record is not enough evidence to infer a
-	// delimiter — `hello;world` may simply contain a literal semicolon. Require
-	// at least two non-empty lines before trusting any candidate.
-	if (lines.length < 2) return fallback;
-
-	/**
-	 * Count delimiter occurrences in `line` that are outside quoted regions.
-	 */
+	/** Count `delimiter` occurrences in `line` that are outside quoted fields. */
 	function countOutsideQuotes(line: string, delimiter: string): number {
 		let count = 0;
 		let inQuotes = false;
@@ -129,36 +124,26 @@ export function sniffDelimiter(input: string, fallback = ","): string {
 		return count;
 	}
 
-	// Build per-candidate per-line counts.
-	type Stats = { min: number; total: number };
-	const stats = new Map<string, Stats>();
-	for (const cand of candidates) {
-		const counts = lines.map((line) => countOutsideQuotes(line, cand));
-		const total = counts.reduce((a, b) => a + b, 0);
-		const min = Math.min(...counts);
-		stats.set(cand, { min, total });
-	}
-
-	// Prefer the candidate with the highest consistent (min) count.
-	// Ties resolved by highest total.
+	// Prefer the candidate with the highest consistent (min) per-line count,
+	// ties resolved by highest total. A single non-empty logical record is not
+	// enough evidence (`hello;world` may simply contain a literal semicolon).
 	let best: string = fallback;
 	let bestMin = 0;
 	let bestTotal = 0;
-
-	for (const [cand, { min, total }] of stats) {
+	for (const cand of candidates) {
+		const lines = splitRecords(cand);
+		if (lines.length < 2) continue;
+		const counts = lines.map((line) => countOutsideQuotes(line, cand));
+		const total = counts.reduce((a, b) => a + b, 0);
+		const min = Math.min(...counts);
 		if (total === 0) continue;
-		if (
-			min > bestMin ||
-			(min === bestMin && total > bestTotal)
-		) {
+		if (min > bestMin || (min === bestMin && total > bestTotal)) {
 			best = cand;
 			bestMin = min;
 			bestTotal = total;
 		}
 	}
 
-	// If bestMin is still 0, best is the candidate with the highest total only.
-	// That's fine — it degrades gracefully.
 	if (bestTotal === 0) return fallback;
 	return best;
 }

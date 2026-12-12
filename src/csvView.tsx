@@ -112,11 +112,11 @@ export class CSVEditorView extends FileView {
 	/** Settings the current root was rendered with; null before the first render. */
 	private renderedSettings: RenderedSettings | null = null;
 	/**
-	 * Contents this session wrote successfully, newest last (small cap). A
-	 * modify event's read can resolve after a newer save finished; a match here
-	 * is a stale echo of our own write, not an external change.
+	 * Incremented after every successful save. A modify event whose read
+	 * straddles one of our saves may return an outdated disk state, so it is
+	 * re-read instead of being treated as an external change.
 	 */
-	private recentWrites: string[] = [];
+	private writeSeq = 0;
 	/** initialData the current root was rendered with; reused by pushStateToApp. */
 	private renderedContent: string | null = null;
 
@@ -338,11 +338,20 @@ export class CSVEditorView extends FileView {
 		const sid = this.sessionId;
 		const rev = this.localRevision;
 		const wasDirty = this.dirty;
+		const writeSeq = this.writeSeq;
 		let newContent: string;
 		try {
 			newContent = await this.app.vault.read(file);
 		} catch (error) {
 			console.error("CSV Sheet Editor could not read an external file change", error);
+			return;
+		}
+		if (this.disposed) return;
+		if (writeSeq !== this.writeSeq && generation === this.loadGeneration) {
+			// One of our saves finished while this read was in flight, so the
+			// result may be an outdated echo of our own earlier write. Read the
+			// disk again; a genuine external change is still detected.
+			await this.handleExternalModify(file);
 			return;
 		}
 		if (this.disposed) return;
@@ -355,9 +364,6 @@ export class CSVEditorView extends FileView {
 
 		// The current disk baseline includes our own latest successful write.
 		if (newContent === this.baseDiskContent) return;
-		// An older write of ours read back late: the disk has since moved on to
-		// a newer save, and any later external change fires its own event.
-		if (this.recentWrites.includes(newContent)) return;
 
 		// User edits win — do not overwrite unsaved work. Record the divergence
 		// as a conflict when the disk content differs from our baseline.
@@ -484,7 +490,6 @@ export class CSVEditorView extends FileView {
 			allowColumnResize: settings.allowColumnResize,
 		};
 		this.renderedContent = content;
-		this.recentWrites = [];
 
 		this.root = createRoot(container);
 		this.root.render(this.buildAppElement(file, content));
@@ -635,13 +640,17 @@ export class CSVEditorView extends FileView {
 		}
 		if (session !== this.sessionId) return;
 		this.baseDiskContent = content;
-		this.recentWrites = [...this.recentWrites.filter((c) => c !== content), content].slice(-5);
+		this.writeSeq++;
 		this.conflict = null;
 		this.saveError = null;
 		if (this.pendingDraft === content) this.pendingDraft = null;
 		this.recoveryNotice = null;
-		CSVEditorView.recoveryByPath.delete(file.path);
-		writePersistedRecovery(this.app, file.path, null);
+		// Keep a stashed draft that is newer than this write (e.g. stashed on
+		// quit while an older save was still in flight).
+		if (this.pendingDraft === null) {
+			CSVEditorView.recoveryByPath.delete(file.path);
+			writePersistedRecovery(this.app, file.path, null);
+		}
 		this.pushStateToApp();
 	}
 }

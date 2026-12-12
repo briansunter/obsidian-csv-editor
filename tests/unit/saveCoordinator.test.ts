@@ -36,6 +36,28 @@ describe("SaveCoordinator", () => {
 		expect(coordinator.isDirty()).toBe(false);
 	});
 
+	it("retries a same-text request queued behind a failing save of that text", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		let calls = 0;
+		let rejectFirst!: (error: unknown) => void;
+		const save = vi.fn(() => {
+			calls++;
+			return calls === 1
+				? new Promise<void>((_resolve, reject) => { rejectFirst = reject; })
+				: Promise.resolve();
+		});
+		const coordinator = new SaveCoordinator({ save, autoSave: false, autoSaveDelay: 0 });
+		const first = coordinator.saveNow("v2");
+		await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+		// The user authorizes an overwrite with the same text while v2 is in flight.
+		const overwrite = coordinator.saveNow("v2");
+		rejectFirst(new Error("stale baseline"));
+		await expect(overwrite).resolves.toBeUndefined();
+		await expect(first).resolves.toBeUndefined();
+		expect(save).toHaveBeenCalledTimes(2);
+		expect(coordinator.isDirty()).toBe(false);
+	});
+
 	it("rethrows when the failed save was the latest snapshot", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		const save = vi.fn(() => Promise.reject(new Error("disk full")));

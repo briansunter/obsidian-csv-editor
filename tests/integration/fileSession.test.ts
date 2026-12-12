@@ -280,6 +280,27 @@ describe("CSVEditorView self-write echoes", () => {
 		expect(stubStore().mounts).toBe(mountsBefore);
 		expect(stubStore().props.initialData).toBe("h\nA\n");
 	});
+
+	it("still reloads an external revert to a previously saved state", async () => {
+		const vault = makeFakeVault();
+		vault.seed("e.csv", "h\nA\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "e.csv");
+		await waitForStubContent("h\nA\n");
+		const file = (view as unknown as { file: TFile }).file;
+
+		simulateEdit("h\nB\n");
+		await stubStore().coordinator!.flush();
+		simulateEdit("h\nC\n");
+		await stubStore().coordinator!.flush();
+		expect(vault.content("e.csv")).toBe("h\nC\n");
+
+		// Later, sync or git restores the earlier saved version B.
+		vault.externalWrite("e.csv", "h\nB\n");
+		vault.emitModify(file);
+		await waitForStubContent("h\nB\n");
+		expect(view.hasConflict()).toBe(false);
+	});
 });
 
 describe("CSVEditorView stale recovery", () => {
@@ -337,6 +358,37 @@ describe("CSVEditorView quit flush", () => {
 		await quitting;
 		expect(readPersistedRecovery(view.app, "q.csv")?.content).toBe("h\n1\npending\n");
 		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
+	});
+
+	it("keeps the quit stash when an older in-flight save finishes first", async () => {
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("q.csv", "h\nv1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "q.csv");
+		await waitForStubContent("h\nv1\n");
+
+		const v2Write = deferred<void>();
+		vault.setModifyImpl(async (path, content) => {
+			if (content === "h\nv2\n") {
+				await v2Write.promise;
+				vault.externalWrite(path, content);
+				return;
+			}
+			throw new Error("disk gone");
+		});
+		simulateEdit("h\nv2\n");
+		const v2 = stubStore().coordinator!.flush().catch(() => undefined);
+		simulateEdit("h\nv3\n");
+		const quitting = view.flushForQuit();
+		expect(readPersistedRecovery(view.app, "q.csv")?.content).toBe("h\nv3\n");
+
+		v2Write.resolve();
+		await v2;
+		await quitting;
+		expect(vault.content("q.csv")).toBe("h\nv2\n");
+		expect(readPersistedRecovery(view.app, "q.csv")?.content).toBe("h\nv3\n");
+		expect(consoleSpy).toHaveBeenCalled();
 	});
 
 	it("does nothing for a clean view", async () => {

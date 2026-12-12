@@ -33,8 +33,10 @@ export interface SaveCoordinatorOptions {
 export class SaveCoordinator {
 	private pending: string | null = null;
 	private inFlight: Promise<void> | null = null;
-	/** Snapshot the in-flight save is writing; null when idle. */
-	private inFlightText: string | null = null;
+	/** Incremented for every snapshot request (schedule / saveNow). */
+	private pendingSeq = 0;
+	/** pendingSeq of the snapshot the in-flight save is writing. */
+	private inFlightSeq = -1;
 	private timer: number | undefined;
 	private readonly save: (text: string) => Promise<void>;
 	private readonly autoSave: boolean;
@@ -53,6 +55,7 @@ export class SaveCoordinator {
 	/** Record the latest snapshot and (when autoSave is on) schedule a debounced save. */
 	schedule(text: string): void {
 		this.pending = text;
+		this.pendingSeq++;
 		this.onDirtyChange?.(true);
 		if (!this.autoSave) return;
 		window.clearTimeout(this.timer);
@@ -63,6 +66,7 @@ export class SaveCoordinator {
 	async saveNow(text: string): Promise<void> {
 		this.clearTimer();
 		this.pending = text;
+		this.pendingSeq++;
 		this.onDirtyChange?.(true);
 		await this.drain();
 	}
@@ -142,7 +146,7 @@ export class SaveCoordinator {
 				}
 			});
 		this.inFlight = promise;
-		this.inFlightText = text;
+		this.inFlightSeq = this.pendingSeq;
 
 		// Attach both settlement handlers to the original promise. Using an
 		// unobserved `promise.finally(...)` here would create a second rejected
@@ -150,7 +154,6 @@ export class SaveCoordinator {
 		void promise.then(
 			() => {
 				this.inFlight = null;
-				this.inFlightText = null;
 				if (this.pending !== null) {
 					this.kick();
 				}
@@ -159,7 +162,6 @@ export class SaveCoordinator {
 				this.lastError = error;
 				console.error("CSV Sheet Editor save failed", error);
 				this.inFlight = null;
-				this.inFlightText = null;
 			},
 		);
 	}
@@ -173,15 +175,17 @@ export class SaveCoordinator {
 		for (;;) {
 			const current = this.inFlight;
 			if (current !== null) {
-				const awaitedText = this.inFlightText;
+				const awaitedSeq = this.inFlightSeq;
 				try {
 					await current;
 				} catch (error) {
 					// A failed OLDER save must not abort a newer snapshot the
 					// caller asked to write (e.g. a conflict overwrite queued
 					// behind a stale save). Rethrow only when nothing newer is
-					// pending, so the latest snapshot is still attempted once.
-					if (this.pending === null || this.pending === awaitedText) throw error;
+					// pending, so the latest snapshot is still attempted once. A
+					// sequence (not text) comparison also retries a request whose
+					// text equals the failed one (e.g. an authorized overwrite).
+					if (this.pending === null || this.pendingSeq === awaitedSeq) throw error;
 					continue;
 				}
 			}
