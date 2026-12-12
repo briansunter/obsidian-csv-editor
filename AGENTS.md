@@ -49,7 +49,7 @@ bun run test:coverage
 
 `main.ts` is intentionally tiny: it loads settings, registers the view (`registerView` + `registerExtensions(["csv"], ...)`), and adds the settings tab. Grid behavior lives in `CSVEditorApp.tsx`; file lifecycle and serialized-save coordination live in `csvView.tsx` and `saveCoordinator.ts`.
 
-The view (`csvView.tsx`) is a `FileView` that mounts a React root in `contentEl`. On `onLoadFile` it reads the file content, mounts `CSVEditorApp`, and passes an `onSave` callback that writes back via `app.vault.modify`. On `onUnloadFile` it unmounts the React root.
+The view (`csvView.tsx`) is a `FileView` that mounts a React root in `contentEl`. On `onLoadFile` it reads the file content, mounts `CSVEditorApp`, and passes an `onSave` callback that writes back via `app.vault.process` (rejecting the write if the disk diverged from the last known content). On `onUnloadFile` it unmounts the React root.
 
 ## Conventions
 
