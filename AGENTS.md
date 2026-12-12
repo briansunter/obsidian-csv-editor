@@ -20,7 +20,7 @@ versions.json        # version → minAppVersion map
 esbuild.config.mjs   # Bundler config
 ```
 
-Bundle output is `main.js` at the repo root. It is gitignored — release artifacts (`main.js`, `manifest.json`, `styles.css`) are attached to GitHub releases manually.
+Bundle output is `main.js` at the repo root. It is gitignored. Pushing a tag that equals the manifest version (no `v` prefix) runs `.github/workflows/release.yml`, which re-runs the gate, attests, and attaches `main.js`, `manifest.json`, and `styles.css` to the GitHub release.
 
 ## Tooling
 
