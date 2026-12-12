@@ -15,6 +15,36 @@ afterEach(() => {
 });
 
 describe("SaveCoordinator", () => {
+	it("still writes a newer snapshot when the older in-flight save fails", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		let rejectFirst!: (error: unknown) => void;
+		const save = vi.fn((text: string) =>
+			text === "old"
+				? new Promise<void>((_resolve, reject) => { rejectFirst = reject; })
+				: Promise.resolve(),
+		);
+		const coordinator = new SaveCoordinator({ save, autoSave: false, autoSaveDelay: 0 });
+		const oldSave = coordinator.saveNow("old");
+		await vi.waitFor(() => expect(save).toHaveBeenCalledWith("old"));
+
+		const overwrite = coordinator.saveNow("new");
+		rejectFirst(new Error("conflict"));
+		// Both callers wait for the latest snapshot, which now reaches disk.
+		await expect(oldSave).resolves.toBeUndefined();
+		await expect(overwrite).resolves.toBeUndefined();
+		expect(save).toHaveBeenLastCalledWith("new");
+		expect(coordinator.isDirty()).toBe(false);
+	});
+
+	it("rethrows when the failed save was the latest snapshot", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const save = vi.fn(() => Promise.reject(new Error("disk full")));
+		const coordinator = new SaveCoordinator({ save, autoSave: false, autoSaveDelay: 0 });
+		await expect(coordinator.saveNow("only")).rejects.toThrow("disk full");
+		expect(save).toHaveBeenCalledTimes(1);
+		expect(coordinator.isDirty()).toBe(true);
+	});
+
 	it("serializes a newer edit after an in-flight save", async () => {
 		const saves: string[] = [];
 		const pending = new Map<string, ReturnType<typeof deferred>>();

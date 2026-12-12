@@ -7,6 +7,8 @@
  *     immediately after the in-flight save resolves (never lost, never skipped).
  *   - saveNow / flush do not resolve until the latest pending snapshot is on
  *     disk; they REJECT on save failure (drain rethrows, pending stays dirty).
+ *     A failed OLDER in-flight save does not abort them: a newer pending
+ *     snapshot is still attempted once, and only its failure rejects.
  *   - lastError holds the most recent save failure (null once a save succeeds
  *     again); getLastError() exposes it and flushWithResult() maps the
  *     resolve/reject outcome to a discriminated SaveResult.
@@ -31,6 +33,8 @@ export interface SaveCoordinatorOptions {
 export class SaveCoordinator {
 	private pending: string | null = null;
 	private inFlight: Promise<void> | null = null;
+	/** Snapshot the in-flight save is writing; null when idle. */
+	private inFlightText: string | null = null;
 	private timer: number | undefined;
 	private readonly save: (text: string) => Promise<void>;
 	private readonly autoSave: boolean;
@@ -138,6 +142,7 @@ export class SaveCoordinator {
 				}
 			});
 		this.inFlight = promise;
+		this.inFlightText = text;
 
 		// Attach both settlement handlers to the original promise. Using an
 		// unobserved `promise.finally(...)` here would create a second rejected
@@ -145,6 +150,7 @@ export class SaveCoordinator {
 		void promise.then(
 			() => {
 				this.inFlight = null;
+				this.inFlightText = null;
 				if (this.pending !== null) {
 					this.kick();
 				}
@@ -153,6 +159,7 @@ export class SaveCoordinator {
 				this.lastError = error;
 				console.error("CSV Sheet Editor save failed", error);
 				this.inFlight = null;
+				this.inFlightText = null;
 			},
 		);
 	}
@@ -166,9 +173,17 @@ export class SaveCoordinator {
 		for (;;) {
 			const current = this.inFlight;
 			if (current !== null) {
-				// Let failures propagate: saveNow / flush reject and the
-				// pending snapshot stays dirty (no swallowing, no retry loop).
-				await current;
+				const awaitedText = this.inFlightText;
+				try {
+					await current;
+				} catch (error) {
+					// A failed OLDER save must not abort a newer snapshot the
+					// caller asked to write (e.g. a conflict overwrite queued
+					// behind a stale save). Rethrow only when nothing newer is
+					// pending, so the latest snapshot is still attempted once.
+					if (this.pending === null || this.pending === awaitedText) throw error;
+					continue;
+				}
 			}
 			if (this.pending === null) return;
 			this.kick();
