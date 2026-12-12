@@ -125,6 +125,8 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		(plugin as any).addSettingTab = addSettingTab;
 		const registerEvent = vi.fn();
 		(plugin as any).registerEvent = registerEvent;
+		const domHandlers = new Map<string, () => void>();
+		(plugin as any).registerDomEvent = vi.fn((_target: unknown, name: string, cb: () => void) => { domHandlers.set(name, cb); });
 		let quitHandler: ((tasks: { add: (cb: () => Promise<unknown>) => void }) => void) | undefined;
 		(plugin.app.workspace as any).on = vi.fn((name: string, cb: typeof quitHandler) => {
 			if (name === "quit") quitHandler = cb;
@@ -148,6 +150,16 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		expect(added).toHaveLength(1);
 		await added[0]!();
 		expect(flushSpy).toHaveBeenCalledTimes(1);
+
+		// Backgrounding (hidden) and pagehide stash every open CSV view.
+		const stashSpy = vi.spyOn(view, "stashForBackground").mockImplementation(() => undefined);
+		const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+		domHandlers.get("visibilitychange")!();
+		expect(stashSpy).not.toHaveBeenCalled();
+		visibility.mockReturnValue("hidden");
+		domHandlers.get("visibilitychange")!();
+		domHandlers.get("pagehide")!();
+		expect(stashSpy).toHaveBeenCalledTimes(2);
 	});
 
 	it("saveSettings logs when a view refresh rejects", async () => {

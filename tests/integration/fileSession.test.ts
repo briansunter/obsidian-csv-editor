@@ -400,6 +400,34 @@ describe("CSVEditorView recovery size cap", () => {
 	});
 });
 
+describe("CSVEditorView background stash", () => {
+	it("stashes manual-save edits without writing them", async () => {
+		const vault = makeFakeVault();
+		vault.seed("b.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "b.csv");
+		await waitForStubContent("h\n1\n");
+		simulateEdit("h\n1\nbg\n");
+		view.stashForBackground();
+		expect(readPersistedRecovery(view.app, "b.csv")?.content).toBe("h\n1\nbg\n");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(vault.writes).toHaveLength(0);
+	});
+
+	it("with auto-save on, also saves and then clears the stash", async () => {
+		const vault = makeFakeVault();
+		vault.seed("b.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: true, autoSaveDelay: 2000 });
+		const view = await openFile(plugin, vault, "b.csv");
+		await waitForStubContent("h\n1\n");
+		simulateEdit("h\n1\nbg\n");
+		view.stashForBackground();
+		expect(readPersistedRecovery(view.app, "b.csv")?.content).toBe("h\n1\nbg\n");
+		await vi.waitFor(() => expect(vault.content("b.csv")).toBe("h\n1\nbg\n"));
+		await vi.waitFor(() => expect(readPersistedRecovery(view.app, "b.csv")).toBeUndefined());
+	});
+});
+
 describe("CSVEditorView quit flush", () => {
 	it("writes a debounced edit to disk on quit and clears the recovery record", async () => {
 		const vault = makeFakeVault();

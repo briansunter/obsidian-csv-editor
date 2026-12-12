@@ -329,6 +329,25 @@ export class CSVEditorView extends FileView {
 	}
 
 	/**
+	 * The app was backgrounded (mobile) or the window is going away: the OS may
+	 * kill the process without quit or unload. Stash the dirty draft right away
+	 * and, when auto-save is on, start the pending save. Manual-save edits are
+	 * only stashed, never written.
+	 */
+	stashForBackground(): void {
+		const file = this.activeFile;
+		if (!file || this.disposed) return;
+		const draft = this.pendingDraft;
+		if ((this.dirty || this.saveError !== null) && draft !== null) {
+			this.stashRecovery(file.path, draft);
+		}
+		if (this.renderedSettings?.autoSave && this.flushPending) {
+			// Failures are surfaced by saveToDisk; the stash above keeps the draft.
+			void this.flushPending().catch(() => undefined);
+		}
+	}
+
+	/**
 	 * Flush pending changes (if any) then re-render with current settings.
 	 * Called by main.ts after settings are saved so open views pick up changes
 	 * without needing to close and reopen the file.

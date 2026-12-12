@@ -26,6 +26,17 @@ export default class CSVEditorPlugin extends Plugin {
 
 		this.addSettingTab(new CSVEditorSettingTab(this.app, this));
 
+		// Mobile apps can be killed in the background without quit/unload.
+		const stashAll = () => {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CSV_EDITOR)) {
+				if (leaf.view instanceof CSVEditorView) leaf.view.stashForBackground();
+			}
+		};
+		this.registerDomEvent(activeDocument, "visibilitychange", () => {
+			if (activeDocument.visibilityState === "hidden") stashAll();
+		});
+		this.registerDomEvent(window, "pagehide", stashAll);
+
 		// Quitting does not reliably await view teardown, so flush debounced
 		// edits through Obsidian's quit task queue.
 		this.registerEvent(
