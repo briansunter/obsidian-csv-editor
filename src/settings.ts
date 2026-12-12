@@ -27,7 +27,10 @@ export const VALID_DELIMITERS = ["auto", ",", ";", "\t", "|"] as const;
  * separators), or a space (field content).
  */
 export function isValidCustomDelimiter(value: unknown): value is string {
-	return typeof value === "string" && [...value].length === 1 && value.length === 1 && !['"', "\r", "\n", " "].includes(value);
+	// One UTF-16 unit that is not a quote, whitespace (incl. line/paragraph
+	// separators) or an invisible/control/format/surrogate code point
+	// (e.g. NUL or the BOM, which the parser treats specially).
+	return typeof value === "string" && value.length === 1 && value !== '"' && /^[^\s\p{C}]$/u.test(value);
 }
 
 function isPresetDelimiter(value: string): boolean {
@@ -84,9 +87,15 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 		this.plugin = plugin;
 	}
 
-	/** Re-render so the custom-delimiter row's visibility is re-evaluated. */
+	/** Re-evaluate the custom-delimiter row's visibility in place. */
 	private rerender(): void {
-		this.update();
+		this.refreshDomState();
+	}
+
+	hide(): void {
+		// An unfinished "Custom…" choice does not survive closing settings.
+		this.customDelimiterSelected = false;
+		super.hide();
 	}
 
 
@@ -141,7 +150,10 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 						.onChange(async (value) => {
 							if (!isValidCustomDelimiter(value)) return;
 							this.plugin.settings.delimiter = value;
+							// A preset typed here (e.g. ",") is shown by the dropdown instead.
+							if (isPresetDelimiter(value)) this.customDelimiterSelected = false;
 							await this.plugin.saveSettings();
+							if (isPresetDelimiter(value)) this.update();
 						});
 				});
 			},

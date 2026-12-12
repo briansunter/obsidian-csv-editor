@@ -33,7 +33,7 @@ export default class CSVEditorPlugin extends Plugin {
 				name,
 				checkCallback: (checking) => {
 					const view = this.app.workspace.getActiveViewOfType(CSVEditorView);
-					if (!view || !view.canRunCommands()) return false;
+					if (!view || !view.canRunCommands(command)) return false;
 					if (!checking) view.runCommand(command);
 					return true;
 				},

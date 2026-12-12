@@ -702,9 +702,18 @@ export class CSVEditorView extends FileView {
 		return true;
 	}
 
-	/** True when a grid is mounted and can take commands. */
-	canRunCommands(): boolean {
-		return this.editorCommands !== null && !this.disposed && this.root !== null;
+	/**
+	 * True when a grid is mounted and can take the command. Select all yields
+	 * to a focused text field (cell editor, rename dialog) so a hotkey bound
+	 * to it still selects the field's text.
+	 */
+	canRunCommands(command?: keyof EditorCommands): boolean {
+		if (this.editorCommands === null || this.disposed || this.root === null) return false;
+		if (command === "selectAll") {
+			const focused = activeDocument.activeElement as HTMLElement | null;
+			if (focused && (focused.tagName === "INPUT" || focused.tagName === "TEXTAREA" || focused.isContentEditable)) return false;
+		}
+		return true;
 	}
 
 	/** True when the most recent save attempt failed. */

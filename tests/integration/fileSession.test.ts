@@ -533,6 +533,14 @@ describe("CSVEditorView commands", () => {
 		const commands = { save: vi.fn(), selectAll: vi.fn() };
 		stubStore().props.onCommandsReady(commands);
 		expect(view.canRunCommands()).toBe(true);
+		// Select all yields to a focused text field.
+		const input = document.createElement("input");
+		document.body.appendChild(input);
+		input.focus();
+		expect(view.canRunCommands("selectAll")).toBe(false);
+		expect(view.canRunCommands("save")).toBe(true);
+		input.remove();
+		expect(view.canRunCommands("selectAll")).toBe(true);
 		expect(view.runCommand("selectAll")).toBe(true);
 		expect(commands.selectAll).toHaveBeenCalledTimes(1);
 		await view.onUnloadFile(view.file!);

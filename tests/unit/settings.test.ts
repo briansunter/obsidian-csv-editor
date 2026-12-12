@@ -60,7 +60,7 @@ describe("sanitizeSettings", () => {
 	});
 
 	it("falls back to auto for unknown delimiter values", () => {
-		for (const bad of ["comma", '"', " ", "\n", "\r", "😀", "", "  ", 0, null, [","]]) {
+		for (const bad of ["comma", '"', " ", "\n", "\r", "😀", "\uFEFF", "\0", "\uD800", "\u00A0", "\u2028", "\u200B", "", "  ", 0, null, [","]]) {
 			expect(sanitizeSettings({ delimiter: bad }).delimiter).toBe("auto");
 		}
 	});
@@ -282,7 +282,7 @@ describe("custom delimiter setting", () => {
 		await dropdown.onChange!("custom");
 		expect(plugin.settings.delimiter).toBe(",");
 		expect(plugin.saveSettings).not.toHaveBeenCalled();
-		expect((tab as unknown as { updates: number }).updates).toBe(1);
+		expect((tab as unknown as { refreshes: number }).refreshes).toBe(1);
 		expect(visibleRow("Custom delimiter")).toBe(true);
 		await text.onChange!('"');
 		await text.onChange!("");
@@ -293,5 +293,23 @@ describe("custom delimiter setting", () => {
 		await dropdown.onChange!(";");
 		expect(plugin.settings.delimiter).toBe(";");
 		expect(visibleRow("Custom delimiter")).toBe(false);
+	});
+
+	it("closing settings forgets an unfinished Custom… choice", async () => {
+		const { tab, dropdown, visibleRow } = render({ delimiter: "," });
+		await dropdown.onChange!("custom");
+		expect(visibleRow("Custom delimiter")).toBe(true);
+		tab.hide();
+		expect(visibleRow("Custom delimiter")).toBe(false);
+		expect((tab as unknown as { hidden: number }).hidden).toBe(1);
+	});
+
+	it("a preset typed into the custom field switches the dropdown back", async () => {
+		const { plugin, tab, dropdown, text, visibleRow } = render({ delimiter: ":" });
+		await dropdown.onChange!("custom");
+		await text.onChange!(",");
+		expect(plugin.settings.delimiter).toBe(",");
+		expect(visibleRow("Custom delimiter")).toBe(false);
+		expect((tab as unknown as { updates: number }).updates).toBe(1);
 	});
 });

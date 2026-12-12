@@ -274,6 +274,23 @@ describe("Delete, Backspace and Escape in select mode", () => {
 		expect(screen.getByText("Saved")).toBeInTheDocument();
 	});
 
+	it("Delete on a sorted range drops the range so rows that move under it are safe", () => {
+		renderApp({ initialData: "n\n10\n20\n30\n" });
+		act(() => rdgProps.onSortColumnsChange([{ columnKey: "col0", direction: "ASC" }]));
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["30", "", ""]);
+		expect(rdgProps.columns[0].renderCell).toBeUndefined();
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["", "", ""]);
+	});
+
+	it("Shift+Delete is left to the system (not a clear)", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "Delete", shiftKey: true });
+		expect(rdgProps.rows[0].col0).toBe("Alice");
+	});
+
 	it("Escape clears the range selection", () => {
 		renderApp();
 		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });

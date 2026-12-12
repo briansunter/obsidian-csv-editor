@@ -5,7 +5,11 @@ export const Platform = {
 export class Plugin {}
 export class PluginSettingTab {
 	updates = 0;
+	refreshes = 0;
+	hidden = 0;
 	update(): void { this.updates++; }
+	refreshDomState(): void { this.refreshes++; }
+	hide(): void { this.hidden++; }
 }
 export class Setting {
 	setName(_name: string) { return this; }

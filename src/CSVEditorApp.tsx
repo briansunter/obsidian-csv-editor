@@ -163,6 +163,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const currentCellPosition = useRef<Position>({ idx: 0, rowIdx: 0 });
 	// Stable anchor for shift+click / shift+arrow selection (set on plain click only).
 	const selectionAnchor = useRef<Position | null>(null);
+	/** Range to keep when select all's own cell selection is reported. */
+	const pendingSelectAllRef = useRef<SelectionRange | null>(null);
 	// The moving "focus" end of a shift+arrow selection — tracked independently of
 	// normalizeRange so the cursor can move through the anchor in either direction.
 	const selectionFocus = useRef<Position | null>(null);
@@ -224,8 +226,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		if (tabColumn !== null && tabValue !== null && activeTabValue === null) {
 			// eslint-disable-next-line react-hooks/set-state-in-effect -- Discard a selected sheet when the last row in its group is removed.
 			setTabValue(null);
+			// The range addressed rows of the vanished tab.
+			clearRangeSelection();
 		}
-	}, [activeTabValue, tabColumn, tabValue]);
+	}, [activeTabValue, clearRangeSelection, tabColumn, tabValue]);
 
 	const sortedRows = useMemo(() => {
 		const visibleRows = tabColumn !== null && activeTabValue !== null
@@ -348,9 +352,12 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		[columns, delimiter, firstRowIsHeader, headerEol, headerFieldCount, mixedEol, serializeOptions],
 	);
 
+	/** Text from the latest scheduled edit; lets a save include an editor commit made in the same tick. */
+	const lastScheduledTextRef = useRef<string | null>(null);
+
 	const saveNow = useCallback(
-		async (targetRows: Row[] = rows, targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
-			const csvText = buildCsvText(targetRows, targetColumns, targetHeaderFC);
+		async (targetRows: Row[] = rows, targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount, text?: string) => {
+			const csvText = text ?? buildCsvText(targetRows, targetColumns, targetHeaderFC);
 			onDirtyChange?.(true, csvText);
 			try {
 				await coordinator.saveNow(csvText);
@@ -366,6 +373,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const triggerSave = useCallback(
 		(targetRows: Row[], targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
 			const csvText = buildCsvText(targetRows, targetColumns, targetHeaderFC);
+			lastScheduledTextRef.current = csvText;
 			onDirtyChange?.(true, csvText);
 			coordinator.schedule(csvText);
 		},
@@ -376,8 +384,18 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const saveAnyway = useCallback(async () => {
 		setConfirmingNormalize(false);
 		setNormalizeConfirmed(true);
-		if (await saveNow()) markNormalized();
-	}, [markNormalized, saveNow]);
+		// Commit text still open in a cell editor (e.g. a save hotkey while
+		// typing). The commit schedules synchronously, so its text is the
+		// latest; the rows closure here would still be the pre-edit state.
+		lastScheduledTextRef.current = null;
+		try {
+			editorCommitRef.current?.();
+		} catch (error) {
+			console.error("CSV Sheet Editor could not commit the open cell editor", error);
+		}
+		const committedText = lastScheduledTextRef.current ?? undefined;
+		if (await saveNow(rows, columns, headerFieldCount, committedText)) markNormalized();
+	}, [columns, headerFieldCount, markNormalized, rows, saveNow]);
 
 	const cancelNormalize = useCallback(() => setConfirmingNormalize(false), []);
 
@@ -394,9 +412,16 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		if (sortedRows.length === 0 || columns.length === 0) return;
 		const start = { idx: 0, rowIdx: 0 };
 		const end = { idx: columns.length - 1, rowIdx: sortedRows.length - 1 };
+		// Select and focus a real cell first so Delete, Escape and copy reach
+		// the grid; that selection resets the range, so set the range after.
+		const range = normalizeRange(start, end);
+		pendingSelectAllRef.current = range;
+		gridRef.current?.selectCell(start, { shouldFocusCell: true });
+		currentCellPosition.current = start;
 		selectionAnchor.current = start;
 		selectionFocus.current = end;
-		setSelectionRange(normalizeRange(start, end));
+		setHasCellSelected(true);
+		setSelectionRange(range);
 	}, [columns.length, sortedRows.length]);
 
 	// Commands call through a ref so the registered wrappers stay stable while
@@ -536,9 +561,14 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		setRenamingColumn(columns[selectedIdx]!);
 	}, [columns, firstRowIsHeader]);
 
+	/** Cell to refocus after a rename started from the context menu. */
+	const renameReturnCell = useRef<Position | null>(null);
 	const closeRenameDialog = useCallback(() => {
 		setRenamingColumn(null);
-		renameButton.current?.focus();
+		const returnCell = renameReturnCell.current;
+		renameReturnCell.current = null;
+		if (returnCell) gridRef.current?.selectCell(returnCell, { shouldFocusCell: true });
+		else renameButton.current?.focus();
 	}, []);
 
 	const submitHeaderRename = (name: string) => {
@@ -692,6 +722,16 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			rowIdx: args.rowIdx,
 		};
 		currentCellPosition.current = newPos;
+		// Select all moved the cursor to the first cell; keep its range.
+		const selectAllRange = pendingSelectAllRef.current;
+		pendingSelectAllRef.current = null;
+		if (selectAllRange && newPos.idx === selectAllRange.start.idx && newPos.rowIdx === selectAllRange.start.rowIdx) {
+			selectionAnchor.current = selectAllRange.start;
+			selectionFocus.current = selectAllRange.end;
+			setSelectionRange(selectAllRange);
+			setHasCellSelected(true);
+			return;
+		}
 		// Shift-held sequences (mousedown with shiftKey → select change → click)
 		// extend from the existing anchor instead of resetting it. The grid
 		// fires onSelectedCellChange after mousedown and BEFORE click, so an
@@ -1015,16 +1055,21 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				return;
 			}
 
-			if ((input.key === "Delete" || input.key === "Backspace") && !input.ctrlKey && !input.metaKey && !input.altKey) {
+			if ((input.key === "Delete" || input.key === "Backspace") && !input.ctrlKey && !input.metaKey && !input.altKey && !input.shiftKey) {
 				event.preventGridDefault();
 				input.preventDefault();
 				const position = { idx: currentIdx, rowIdx: args.rowIdx };
 				clearSelectedCells(selectionRange && isInRange(position, selectionRange) ? selectionRange : { start: position, end: position });
+				// Clearing can re-sort rows or empty a sheet tab, so the range's
+				// display coordinates may now address other rows: drop it.
+				if (selectionRange) clearRangeSelection();
 				return;
 			}
 
 			if (input.key === "Escape" && selectionRange) {
 				event.preventGridDefault();
+				input.preventDefault();
+				input.stopPropagation?.();
 				clearRangeSelection();
 				return;
 			}
@@ -1539,7 +1584,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			<div className="csv-grid-summary" role="status">
 				<span>{activeTabValue !== null ? `${sortedRows.length} of ` : ""}{rows.length} {rows.length === 1 ? "row" : "rows"}</span>
 				<span>{columns.length} {columns.length === 1 ? "column" : "columns"}</span>
-				<span className="csv-save-status" aria-live="polite">
+				<span className="csv-save-status">
 					{hasFormattingWarnings && autoSave && saveStatus === "Unsaved changes" ? "Unsaved changes (auto-save paused)" : saveStatus}
 				</span>
 			</div>
@@ -1557,6 +1602,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 						{firstRowIsHeader && (
 							<button type="button" role="menuitem" onClick={() => {
 								const column = columns[contextMenu.colIdx];
+								renameReturnCell.current = { idx: contextMenu.colIdx, rowIdx: contextMenu.rowIdx };
 								setContextMenu(null);
 								if (column) setRenamingColumn(column);
 							}}>Rename column</button>

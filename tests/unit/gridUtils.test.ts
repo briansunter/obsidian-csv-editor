@@ -310,6 +310,18 @@ describe("compareCellValues", () => {
 	it("sorts decimals, negatives and exponents numerically", () => {
 		expect(sorted(["10.25", "10.5", "-3", "2", "1e3", ".5"])).toEqual(["-3", ".5", "2", "10.25", "10.5", "1e3"]);
 	});
+	it("is transitive for columns that mix numbers and text, numbers first", () => {
+		for (const values of [["-10", "-2", "-5a"], ["10.25", "10.5", "10.9a"]]) {
+			const forward = sorted(values);
+			expect(sorted([...values].reverse())).toEqual(forward);
+		}
+		expect(sorted(["b", "2", "a", "10"])).toEqual(["2", "10", "a", "b"]);
+	});
+
+	it("treats overflowing numbers as text so the order stays antisymmetric", () => {
+		expect(Math.sign(compareCellValues("1e309", "1e310"))).toBe(-Math.sign(compareCellValues("1e310", "1e309")));
+	});
+
 	it("sorts text naturally and case-insensitively, with a stable tie-break", () => {
 		expect(sorted(["item10", "Item2", "item1"])).toEqual(["item1", "Item2", "item10"]);
 		expect(compareCellValues("a", "A")).not.toBe(0);

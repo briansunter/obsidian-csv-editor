@@ -158,16 +158,31 @@ export function getCellPositionFromElement(el: Element): Position | null {
 
 const NUMERIC_RE = /^\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\s*$/;
 
+/** Finite numeric value of a cell, or null when the cell is not a plain number. */
+function numericValue(value: string): number | null {
+	if (!NUMERIC_RE.test(value)) return null;
+	const n = Number(value);
+	return Number.isFinite(n) ? n : null;
+}
+
 /**
- * Compare two non-empty cell values for sorting: numbers numerically
- * (decimals and negatives included), otherwise a locale-aware, case-
- * insensitive compare that still orders embedded digit runs naturally.
+ * Compare two non-empty cell values for sorting. Numbers sort before text
+ * and compare numerically (decimals, negatives, exponents); text uses a
+ * locale-aware, case-insensitive natural compare. Partitioning keeps the
+ * order transitive for columns that mix numbers and text, and a final
+ * code-unit tie-break makes it total.
  */
 export function compareCellValues(a: string, b: string): number {
 	if (a === b) return 0;
-	if (NUMERIC_RE.test(a) && NUMERIC_RE.test(b)) {
-		const diff = Number(a) - Number(b);
-		if (diff !== 0) return diff < 0 ? -1 : 1;
+	const an = numericValue(a);
+	const bn = numericValue(b);
+	if (an !== null && bn !== null) {
+		if (an !== bn) return an < bn ? -1 : 1;
+	} else if (an !== null || bn !== null) {
+		return an !== null ? -1 : 1;
+	} else {
+		const text = a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+		if (text !== 0) return text;
 	}
-	return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0);
+	return a < b ? -1 : 1;
 }

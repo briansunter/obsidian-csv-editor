@@ -55,6 +55,34 @@ it("Delete clears the selected cell in the real grid without opening an editor",
 	await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,30,NYC\nBob,25,LA"));
 });
 
+it("the save command includes text still open in a cell editor", async () => {
+	let commands: { save: () => void; selectAll: () => void } | undefined;
+	const { user, onSave } = renderApp({ onCommandsReady: (c) => { commands = c; } });
+	await user.dblClick(screen.getByText("Alice"));
+	const input = await waitFor(() => {
+		const el = document.querySelector<HTMLInputElement>("input.csv-cell-input");
+		expect(el).not.toBeNull();
+		return el!;
+	});
+	await user.clear(input);
+	await user.type(input, "Alicia");
+	await act(async () => commands!.save());
+	await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\nAlicia,30,NYC\nBob,25,LA"));
+});
+
+it("select all focuses the real grid so Delete clears every cell", async () => {
+	let commands: { save: () => void; selectAll: () => void } | undefined;
+	const { user, onSave } = renderApp({ onCommandsReady: (c) => { commands = c; } });
+	act(() => commands!.selectAll());
+	await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("gridcell"));
+	expect(document.querySelectorAll(".cell-in-range").length).toBe(6);
+	await user.keyboard("{Delete}");
+	await waitFor(() => expect(screen.queryByText("Alice")).not.toBeInTheDocument());
+	expect(screen.queryByText("LA")).not.toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,,\n,,"));
+});
+
 it("flush commits text still open in a cell editor", async () => {
 	let flush: ((draft?: string) => Promise<void>) | undefined;
 	const { user, onSave } = renderApp({ onFlushReady: (f) => { flush = f; } });
