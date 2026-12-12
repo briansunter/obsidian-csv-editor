@@ -676,6 +676,22 @@ describe("diagnostics banner", () => {
 		vi.useRealTimers();
 	});
 
+	it("Escape or the backdrop closes the confirmation without saving", async () => {
+		const user = userEvent.setup();
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		render(
+			<CSVEditorApp initialData={'a,"b\nc,d'} delimiter="," autoSave={false} autoSaveDelay={0}
+				allowColumnResize={true} firstRowIsHeader={true} onSave={onSave} />,
+		);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.keyboard("{Escape}");
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.click(document.querySelector(".csv-modal-backdrop") as HTMLElement);
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
 	it("a manual save asks for confirmation once", async () => {
 		const user = userEvent.setup();
 		const onSave = vi.fn().mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);

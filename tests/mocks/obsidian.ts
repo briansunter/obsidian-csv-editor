@@ -10,7 +10,20 @@ export class Setting {
 	addDropdown(_cb: (d: unknown) => unknown) { return this; }
 	addToggle(_cb: (t: unknown) => unknown) { return this; }
 	addSlider(_cb: (s: unknown) => unknown) { return this; }
-	addButton(_cb: (b: unknown) => unknown) { return this; }
+	/** Buttons created through addButton, so tests can click them. */
+	static buttons: { text: string; click: () => void }[] = [];
+	addButton(cb: (b: unknown) => unknown) {
+		const record = { text: "", click: () => undefined as void };
+		const button = {
+			setButtonText(text: string) { record.text = text; return button; },
+			setCta() { return button; },
+			setDestructive() { return button; },
+			onClick(handler: () => void) { record.click = handler; return button; },
+		};
+		cb(button);
+		Setting.buttons.push(record);
+		return this;
+	}
 }
 /** Minimal Modal: open() immediately closes, so a prompt resolves to its default. */
 export class Modal {
