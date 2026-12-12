@@ -1,4 +1,4 @@
-import { ROW_FIELD_COUNT_KEY, ROW_ID_KEY, getRowFieldCount, getRowId, type Position, type Row } from "./clipboardUtils";
+import { ROW_EOL_KEY, ROW_FIELD_COUNT_KEY, ROW_ID_KEY, getRowFieldCount, getRowId, type Position, type Row } from "./clipboardUtils";
 
 export function getMaxRowLength(rows: string[][]): number {
 	let maxLength = 0;
@@ -60,6 +60,7 @@ export function rebuildRow(
 	const safe = Number.isFinite(declared) ? declared : colCount;
 	const preserved = Math.min(Math.max(safe, 0), colCount);
 	const nextRow = { [ROW_ID_KEY]: getRowId(row), [ROW_FIELD_COUNT_KEY]: String(preserved) } as Row;
+	if (row[ROW_EOL_KEY] !== undefined) nextRow[ROW_EOL_KEY] = row[ROW_EOL_KEY];
 	for (let i = 0; i < colCount; i++) {
 		nextRow[`col${i}`] = resolveValue(i);
 	}

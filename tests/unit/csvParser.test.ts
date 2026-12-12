@@ -335,6 +335,29 @@ describe("parse → serialize round-trip (byte-identical)", () => {
 		expect(out).toBe(raw);
 	});
 
+	it.each([
+		["CRLF header, LF rows", "a,b\r\n1,2\n3,4\n", true],
+		["LF then CRLF, no trailing newline", "a,b\n1,2\r\n3,4", true],
+		["CR, LF and CRLF mixed with a trailing CRLF", "a\r1\n2\r\n", true],
+		["headerless mixed", "x\r\ny\nz\r\n", false],
+		["mixed with a quoted newline", 'a,b\r\n"x\ny",2\n3,4\r\n', true],
+	])("mixed line endings: %s", (_name, raw, firstRowIsHeader) => {
+		const parsed = parseCSV(raw, ",", { firstRowIsHeader });
+		expect(parsed.lineEndings).toBeDefined();
+		const recordEols = parsed.lineEndings;
+		const out = serializeCSV(parsed.headers, parsed.rows, ",", {
+			eol: parsed.eol,
+			trailingNewline: parsed.trailingNewline,
+			firstRowIsHeader,
+			recordEols,
+		});
+		expect(out).toBe(raw);
+	});
+
+	it("does not report line endings for a uniform file", () => {
+		expect(parseCSV("a\r\nb\r\n", ",").lineEndings).toBeUndefined();
+	});
+
 	it("headers-only file without trailing newline", () => {
 		const raw = "name,age,city";
 		const parsed = parseCSV(raw, ",");

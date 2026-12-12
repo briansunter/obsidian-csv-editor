@@ -64,7 +64,7 @@ If a save failed in **1.0.0** and the draft has not been recovered, install [1.0
 
 ## File format
 
-CSVs are parsed and re-serialized with semantic round-trip guarantees. The detected delimiter, EOL style (`LF`, `CRLF`, or `CR`), trailing-newline presence, UTF-8 BOM, and jagged row widths are preserved when the data is unchanged. Serialization canonicalizes optional quotes around plain fields; fields containing the delimiter, double-quote, or newlines are quoted using RFC 4180 rules, with embedded quotes doubled.
+CSVs are parsed and re-serialized with semantic round-trip guarantees. The detected delimiter, EOL style (`LF`, `CRLF`, or `CR`, including files that mix them line by line), trailing-newline presence, UTF-8 BOM, and jagged row widths are preserved when the data is unchanged. Serialization canonicalizes optional quotes around plain fields; fields containing the delimiter, double-quote, or newlines are quoted using RFC 4180 rules, with embedded quotes doubled.
 
 A double quote that appears after other text in an unquoted field (for example `27" monitor`) is kept as a literal character, as in Excel and most CSV libraries. The editor shows a formatting warning for it, and a save writes that field in quoted form. Spaces count as field content, so in `a, "b,c"` the quote does not start a quoted field and the comma inside it separates fields. Remove the space after the delimiter to keep such a value in one cell.
 

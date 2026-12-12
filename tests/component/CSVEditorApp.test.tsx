@@ -176,6 +176,22 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("mixed line endings", () => {
+	it("keeps each row's terminator when another cell is edited, and uses the first style for new rows", async () => {
+		const { user, onSave } = renderApp({ initialData: "a,b\r\n1,2\n3,4\r\n" });
+		act(() => {
+			const next = [...rdgProps.rows];
+			next[1] = { ...next[1], col1: "9" };
+			rdgProps.onRowsChange(next, { indexes: [1], column: { idx: 1 } });
+		});
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("a,b\r\n1,2\n3,9\r\n"));
+		await user.click(screen.getByRole("button", { name: "Add row" }));
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("a,b\r\n1,2\n3,9\r\n,\r\n"));
+	});
+});
+
 describe("blank-line round-trip", () => {
 	it("keeps blank lines bare when another cell is edited and saved", async () => {
 		const { user, onSave } = renderApp({ initialData: "a,b\n1,2\n\n3,4\n" });

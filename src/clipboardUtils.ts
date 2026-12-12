@@ -12,6 +12,9 @@ export const ROW_ID_KEY = "__csvEditorRowId";
 /** Hidden key holding the number of fields a row should serialize to (jagged-row preservation). */
 export const ROW_FIELD_COUNT_KEY = "__csvEditorFieldCount";
 
+/** Hidden key holding the line terminator after this row when the file mixes line endings. */
+export const ROW_EOL_KEY = "__csvEditorEol";
+
 export type Row = Record<string, string> & { [ROW_ID_KEY]: string };
 
 let generatedRowId = 0;
@@ -21,8 +24,9 @@ function createRowId(): string {
 	return `row-${Date.now().toString(36)}-${generatedRowId.toString(36)}`;
 }
 
-export function createRow(cells: readonly string[], colCount = cells.length): Row {
+export function createRow(cells: readonly string[], colCount = cells.length, eol?: string): Row {
 	const row = { [ROW_ID_KEY]: createRowId(), [ROW_FIELD_COUNT_KEY]: String(cells.length) } as Row;
+	if (eol !== undefined) row[ROW_EOL_KEY] = eol;
 
 	for (let i = 0; i < colCount; i++) {
 		row[`col${i}`] = cells[i] ?? "";

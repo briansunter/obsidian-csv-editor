@@ -5,6 +5,12 @@ export interface CSVParsed {
 	trailingNewline: boolean;
 	/** True when the raw input began with a UTF-8 BOM (U+FEFF). */
 	hasBOM: boolean;
+	/**
+	 * Line terminator after each record, in record order (header first when
+	 * it is a record). Includes the trailing terminator when the file ends
+	 * with one. Only populated when the file mixes line-ending styles.
+	 */
+	lineEndings?: CsvEol[];
 }
 
 export type CsvEol = "\n" | "\r\n" | "\r";
@@ -20,6 +26,11 @@ export interface SerializeOptions {
 	firstRowIsHeader?: boolean;
 	/** When true a UTF-8 BOM (U+FEFF) is prepended to the output. */
 	hasBOM?: boolean;
+	/**
+	 * Per-record terminators (header first when emitted), overriding `eol`
+	 * for that record. Entries may be undefined (new records use `eol`).
+	 */
+	recordEols?: readonly (CsvEol | undefined)[];
 }
 
 /**
@@ -187,7 +198,10 @@ export function parseCSVWithDiagnostics(
 		toParse = body.slice(0, -1);
 	}
 
-	const { matrix, diagnostics } = parseCSVMatrixWithDiagnostics(toParse, delimiter);
+	const { matrix, diagnostics, terminators } = parseCSVMatrixWithDiagnostics(toParse, delimiter);
+	const finalTerminator: CsvEol | null = body.endsWith("\r\n") ? "\r\n" : body.endsWith("\n") ? "\n" : body.endsWith("\r") ? "\r" : null;
+	const allTerminators = finalTerminator !== null && matrix.length > 0 ? [...terminators, finalTerminator] : terminators;
+	const lineEndings = new Set(allTerminators).size > 1 ? allTerminators : undefined;
 	if (matrix.length === 0) {
 		// Empty input → no trailing newline (nothing to trail). Non-empty but
 		// contentless input (e.g. just "\n") uses the detected trailingNewline.
@@ -202,6 +216,7 @@ export function parseCSVWithDiagnostics(
 			trailingNewline,
 			hasBOM,
 			diagnostics,
+			...(lineEndings ? { lineEndings } : {}),
 		};
 	}
 
@@ -212,6 +227,7 @@ export function parseCSVWithDiagnostics(
 		trailingNewline,
 		hasBOM,
 		diagnostics,
+		...(lineEndings ? { lineEndings } : {}),
 	};
 }
 
@@ -225,16 +241,19 @@ export function parseCSV(raw: string, delimiter: string, options?: ParseOptions)
 		eol: result.eol,
 		trailingNewline: result.trailingNewline,
 		hasBOM: result.hasBOM,
+		...(result.lineEndings ? { lineEndings: result.lineEndings } : {}),
 	};
 }
 
 function parseCSVMatrixWithDiagnostics(
 	raw: string,
 	delimiter: string,
-): { matrix: string[][]; diagnostics: CsvDiagnostic[] } {
+): { matrix: string[][]; diagnostics: CsvDiagnostic[]; terminators: CsvEol[] } {
 	if (raw.length === 0) {
-		return { matrix: [], diagnostics: [] };
+		return { matrix: [], diagnostics: [], terminators: [] };
 	}
+	/** Terminator after each record except the last. */
+	const terminators: CsvEol[] = [];
 
 	const rows: string[][] = [[]];
 	const diagnostics: CsvDiagnostic[] = [];
@@ -308,6 +327,9 @@ function parseCSVMatrixWithDiagnostics(
 
 			if (ch === "\r" && raw[i + 1] === "\n") {
 				i++;
+				terminators.push("\r\n");
+			} else {
+				terminators.push(ch);
 			}
 
 			rows.push([]);
@@ -327,7 +349,7 @@ function parseCSVMatrixWithDiagnostics(
 	}
 
 	rows[rows.length - 1]?.push(currentField);
-	return { matrix: rows, diagnostics };
+	return { matrix: rows, diagnostics, terminators };
 }
 
 export function serializeCSV(
@@ -373,8 +395,18 @@ export function serializeCSV(
 		lines.push(fields.length === 1 && line === "" && wouldVanish ? '""' : line);
 	}
 
-	const body = lines.join(eol);
-	return bom + (trailingNewline ? body + eol : body);
+	const recordEols = options?.recordEols;
+	if (!recordEols) {
+		const body = lines.join(eol);
+		return bom + (trailingNewline ? body + eol : body);
+	}
+	// Mixed line endings: each record keeps its own terminator.
+	let out = bom;
+	for (let i = 0; i < lines.length; i++) {
+		out += lines[i];
+		if (i < lines.length - 1 || trailingNewline) out += recordEols[i] ?? eol;
+	}
+	return out;
 }
 
 /**

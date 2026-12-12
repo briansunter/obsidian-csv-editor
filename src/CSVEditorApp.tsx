@@ -17,7 +17,7 @@ import {
 	type SortColumn,
 } from "react-data-grid";
 import { EditorCommitContext } from "./editorCommit";
-import { parseCSVWithDiagnostics, serializeCSV, type CsvDiagnostic, type SerializeOptions } from "./csvParser";
+import { parseCSVWithDiagnostics, serializeCSV, type CsvDiagnostic, type CsvEol, type SerializeOptions } from "./csvParser";
 import {
 	createRow,
 	encodeClipboardMatrix,
@@ -28,6 +28,7 @@ import {
 	makeEmptyRow,
 	normalizeRange,
 	parseTSV,
+	ROW_EOL_KEY,
 	ROW_FIELD_COUNT_KEY,
 	type Position,
 	type Row,
@@ -95,8 +96,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			makeColumn(index, firstRowIsHeader ? (parsedCSV.headers[index] ?? "") : "", allowColumnResize),
 		),
 	);
+	// Mixed line endings: each row keeps the terminator that followed it.
+	const lineEndings = parsedCSV.lineEndings;
+	const rowEolOffset = firstRowIsHeader && parsedCSV.headers.length > 0 ? 1 : 0;
+	const [headerEol] = useState<CsvEol | undefined>(() => (rowEolOffset === 1 ? lineEndings?.[0] : undefined));
+	const [mixedEol] = useState(() => lineEndings !== undefined);
 	const [rows, setRows] = useState<Row[]>(() =>
-		parsedCSV.rows.map((row) => createRow(row, initialColumnCount)),
+		parsedCSV.rows.map((row, index) => createRow(row, initialColumnCount, lineEndings?.[index + rowEolOffset])),
 	);
 	const [sortColumns, setSortColumns] = useState<SortColumn[]>([]);
 	const [groupColumnId, setGroupColumnId] = useState<symbol | null>(null);
@@ -265,14 +271,22 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	);
 
 	const buildCsvText = useCallback(
-		(targetRows: Row[], targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) =>
-			serializeCSV(
-				targetColumns.slice(0, Math.max(targetHeaderFC, 0)).map((column) => column.headerValue),
+		(targetRows: Row[], targetColumns: CSVColumn[] = columns, targetHeaderFC: number = headerFieldCount) => {
+			const headers = targetColumns.slice(0, Math.max(targetHeaderFC, 0)).map((column) => column.headerValue);
+			const recordEols = mixedEol
+				? [
+					...(firstRowIsHeader && headers.length > 0 ? [headerEol] : []),
+					...targetRows.map((row) => row[ROW_EOL_KEY] as CsvEol | undefined),
+				]
+				: undefined;
+			return serializeCSV(
+				headers,
 				objectsToRowsWithFieldCounts(targetRows, targetColumns.length),
 				delimiter,
-				{ ...serializeOptions, firstRowIsHeader },
-			),
-		[columns, delimiter, firstRowIsHeader, headerFieldCount, serializeOptions],
+				{ ...serializeOptions, firstRowIsHeader, ...(recordEols ? { recordEols } : {}) },
+			);
+		},
+		[columns, delimiter, firstRowIsHeader, headerEol, headerFieldCount, mixedEol, serializeOptions],
 	);
 
 	const saveNow = useCallback(
