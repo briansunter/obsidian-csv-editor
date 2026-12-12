@@ -111,6 +111,12 @@ export class CSVEditorView extends FileView {
 	private localRevision = 0;
 	/** Settings the current root was rendered with; null before the first render. */
 	private renderedSettings: RenderedSettings | null = null;
+	/**
+	 * Contents this session wrote successfully, newest last (small cap). A
+	 * modify event's read can resolve after a newer save finished; a match here
+	 * is a stale echo of our own write, not an external change.
+	 */
+	private recentWrites: string[] = [];
 	/** initialData the current root was rendered with; reused by pushStateToApp. */
 	private renderedContent: string | null = null;
 
@@ -343,6 +349,9 @@ export class CSVEditorView extends FileView {
 
 		// The current disk baseline includes our own latest successful write.
 		if (newContent === this.baseDiskContent) return;
+		// An older write of ours read back late: the disk has since moved on to
+		// a newer save, and any later external change fires its own event.
+		if (this.recentWrites.includes(newContent)) return;
 
 		// User edits win — do not overwrite unsaved work. Record the divergence
 		// as a conflict when the disk content differs from our baseline.
@@ -469,6 +478,7 @@ export class CSVEditorView extends FileView {
 			allowColumnResize: settings.allowColumnResize,
 		};
 		this.renderedContent = content;
+		this.recentWrites = [];
 
 		this.root = createRoot(container);
 		this.root.render(this.buildAppElement(file, content));
@@ -619,6 +629,7 @@ export class CSVEditorView extends FileView {
 		}
 		if (session !== this.sessionId) return;
 		this.baseDiskContent = content;
+		this.recentWrites = [...this.recentWrites.filter((c) => c !== content), content].slice(-5);
 		this.conflict = null;
 		this.saveError = null;
 		if (this.pendingDraft === content) this.pendingDraft = null;

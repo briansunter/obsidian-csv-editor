@@ -245,6 +245,43 @@ afterEach(() => {
 	}
 });
 
+describe("CSVEditorView self-write echoes", () => {
+	it("ignores a late read of an older own write after a newer save", async () => {
+		const vault = makeFakeVault();
+		vault.seed("e.csv", "h\nA\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "e.csv");
+		await waitForStubContent("h\nA\n");
+		const file = (view as unknown as { file: TFile }).file;
+
+		const firstWrite = deferred<void>();
+		vault.setModifyImpl(async (path, content) => {
+			if (content === "h\nB\n") await firstWrite.promise;
+			vault.externalWrite(path, content);
+		});
+		simulateEdit("h\nB\n");
+		const flushing = stubStore().coordinator!.flush();
+		simulateEdit("h\nC\n");
+
+		// Obsidian reports the B write; its read resolves only after C is saved.
+		const lateRead = deferred<string>();
+		vault.setReadGate(lateRead);
+		vault.emitModify(file);
+		firstWrite.resolve();
+		await flushing;
+		expect(vault.content("e.csv")).toBe("h\nC\n");
+		const mountsBefore = stubStore().mounts;
+
+		lateRead.resolve("h\nB\n");
+		vault.setReadGate(null);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(view.hasConflict()).toBe(false);
+		expect(stubStore().mounts).toBe(mountsBefore);
+		expect(stubStore().props.initialData).toBe("h\nA\n");
+	});
+});
+
 describe("CSVEditorView quit flush", () => {
 	it("writes a debounced edit to disk on quit and clears the recovery record", async () => {
 		const vault = makeFakeVault();
