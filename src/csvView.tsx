@@ -226,6 +226,31 @@ export class CSVEditorView extends FileView {
 	}
 
 	/**
+	 * Best-effort save before Obsidian quits. Quit teardown is not guaranteed to
+	 * await onUnloadFile, so the dirty draft is first written to recovery
+	 * storage synchronously, then the pending save is flushed. A successful
+	 * save clears the recovery record again (see saveToDisk).
+	 */
+	async flushForQuit(): Promise<void> {
+		const file = this.activeFile;
+		if (!file || this.disposed) return;
+		const draft = this.pendingDraft;
+		if ((this.dirty || this.saveError !== null) && draft !== null) {
+			const record: RecoveredDraft = { content: draft, savedAt: Date.now() };
+			CSVEditorView.recoveryByPath.set(file.path, { ...record });
+			writePersistedRecovery(this.app, file.path, record);
+		}
+		const flush = this.flushPending;
+		if (!flush) return;
+		try {
+			await flush();
+		} catch {
+			// saveToDisk already recorded and logged the failure; the recovery
+			// record written above keeps the draft for the next launch.
+		}
+	}
+
+	/**
 	 * Flush pending changes (if any) then re-render with current settings.
 	 * Called by main.ts after settings are saved so open views pick up changes
 	 * without needing to close and reopen the file.

@@ -245,6 +245,57 @@ afterEach(() => {
 	}
 });
 
+describe("CSVEditorView quit flush", () => {
+	it("writes a debounced edit to disk on quit and clears the recovery record", async () => {
+		const vault = makeFakeVault();
+		vault.seed("q.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: true, autoSaveDelay: 2000 });
+		const view = await openFile(plugin, vault, "q.csv");
+		await waitForStubContent("h\n1\n");
+
+		simulateEdit("h\n1\nquit\n");
+		await view.flushForQuit();
+
+		expect(vault.content("q.csv")).toBe("h\n1\nquit\n");
+		expect(readPersistedRecovery(view.app, "q.csv")).toBeUndefined();
+		expect(CSVEditorView.recoveryByPath.has("q.csv")).toBe(false);
+	});
+
+	it("persists the draft synchronously before the quit write settles", async () => {
+		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("q.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: true, autoSaveDelay: 2000 });
+		const view = await openFile(plugin, vault, "q.csv");
+		await waitForStubContent("h\n1\n");
+
+		const write = deferred<void>();
+		vault.setModifyImpl(() => write.promise);
+		simulateEdit("h\n1\npending\n");
+		const quitting = view.flushForQuit();
+
+		// The app may exit here; the draft must already be in vault storage.
+		expect(readPersistedRecovery(view.app, "q.csv")?.content).toBe("h\n1\npending\n");
+
+		write.reject(new Error("disk gone"));
+		await quitting;
+		expect(readPersistedRecovery(view.app, "q.csv")?.content).toBe("h\n1\npending\n");
+		expect(consoleSpy).toHaveBeenCalledWith("CSV Sheet Editor save failed", expect.any(Error));
+	});
+
+	it("does nothing for a clean view", async () => {
+		const vault = makeFakeVault();
+		vault.seed("q.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: true });
+		const view = await openFile(plugin, vault, "q.csv");
+		await waitForStubContent("h\n1\n");
+
+		await view.flushForQuit();
+		expect(vault.writes).toHaveLength(0);
+		expect(readPersistedRecovery(view.app, "q.csv")).toBeUndefined();
+	});
+});
+
 describe("CSVEditorView file sessions", () => {
 	it("save-fails → unload → reopen offers the recovery draft", async () => {
 		const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);

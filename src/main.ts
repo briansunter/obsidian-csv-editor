@@ -25,6 +25,19 @@ export default class CSVEditorPlugin extends Plugin {
 		this.registerExtensions(["csv"], VIEW_TYPE_CSV_EDITOR);
 
 		this.addSettingTab(new CSVEditorSettingTab(this.app, this));
+
+		// Quitting does not reliably await view teardown, so flush debounced
+		// edits through Obsidian's quit task queue.
+		this.registerEvent(
+			this.app.workspace.on("quit", (tasks) => {
+				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CSV_EDITOR)) {
+					const view = leaf.view;
+					if (view instanceof CSVEditorView) {
+						tasks.add(() => view.flushForQuit());
+					}
+				}
+			}),
+		);
 	}
 
 	onunload() {}

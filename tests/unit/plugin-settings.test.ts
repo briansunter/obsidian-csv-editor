@@ -123,6 +123,13 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		(plugin as any).registerView = registerView;
 		(plugin as any).registerExtensions = registerExtensions;
 		(plugin as any).addSettingTab = addSettingTab;
+		const registerEvent = vi.fn();
+		(plugin as any).registerEvent = registerEvent;
+		let quitHandler: ((tasks: { add: (cb: () => Promise<unknown>) => void }) => void) | undefined;
+		(plugin.app.workspace as any).on = vi.fn((name: string, cb: typeof quitHandler) => {
+			if (name === "quit") quitHandler = cb;
+			return { name };
+		});
 
 		await plugin.onload();
 
@@ -130,6 +137,17 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		expect(registerView).toHaveBeenCalledTimes(1);
 		expect(registerExtensions).toHaveBeenCalledWith(["csv"], expect.any(String));
 		expect(addSettingTab).toHaveBeenCalledTimes(1);
+		expect(registerEvent).toHaveBeenCalledWith({ name: "quit" });
+
+		// On quit, every open CSV view gets a flush task; other views are skipped.
+		const view = makeView(plugin);
+		const flushSpy = vi.spyOn(view, "flushForQuit").mockResolvedValue(undefined);
+		plugin.app.workspace.getLeavesOfType = () => [{ view }, { view: {} }];
+		const added: (() => Promise<unknown>)[] = [];
+		quitHandler!({ add: (cb) => { added.push(cb); } });
+		expect(added).toHaveLength(1);
+		await added[0]!();
+		expect(flushSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it("saveSettings logs when a view refresh rejects", async () => {
