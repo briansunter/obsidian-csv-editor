@@ -176,6 +176,26 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("context menu rename", () => {
+	it("renames the right-clicked column", async () => {
+		const { user, onSave } = renderApp();
+		fireEvent.contextMenu(cell(1, 2));
+		await user.click(screen.getByRole("menuitem", { name: "Rename column" }));
+		const input = screen.getByLabelText("Column name");
+		expect(input).toHaveValue("City");
+		await user.clear(input);
+		await user.type(input, "Town{Enter}");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,Town\nAlice,30,NYC\nBob,25,LA"));
+	});
+
+	it("is not offered for headerless files", () => {
+		renderApp({ firstRowIsHeader: false });
+		fireEvent.contextMenu(cell(0, 0));
+		expect(screen.queryByRole("menuitem", { name: "Rename column" })).not.toBeInTheDocument();
+	});
+});
+
 describe("save status", () => {
 	it("shows Saving…, then Saved, and Save failed when the write rejects", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);

@@ -1521,6 +1521,13 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 						<hr />
 						<button type="button" role="menuitem" onClick={() => insertColumn("left")}>Insert column left</button>
 						<button type="button" role="menuitem" onClick={() => insertColumn("right")}>Insert column right</button>
+						{firstRowIsHeader && (
+							<button type="button" role="menuitem" onClick={() => {
+								const column = columns[contextMenu.colIdx];
+								setContextMenu(null);
+								if (column) setRenamingColumn(column);
+							}}>Rename column</button>
+						)}
 						<button type="button" role="menuitem" onClick={deleteColumn} disabled={columns.length <= 1}>
 							Delete column
 						</button>
