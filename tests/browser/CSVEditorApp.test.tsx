@@ -45,6 +45,16 @@ it("filters the real grid using bottom sheet tabs", async () => {
 	await waitFor(() => expect(screen.getByText("Alice")).toBeInTheDocument());
 });
 
+it("Delete clears the selected cell in the real grid without opening an editor", async () => {
+	const { user, onSave } = renderApp();
+	await user.click(screen.getByText("Alice"));
+	await user.keyboard("{Delete}");
+	await waitFor(() => expect(screen.queryByText("Alice")).not.toBeInTheDocument());
+	expect(document.querySelector("input.csv-cell-input")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,30,NYC\nBob,25,LA"));
+});
+
 it("flush commits text still open in a cell editor", async () => {
 	let flush: ((draft?: string) => Promise<void>) | undefined;
 	const { user, onSave } = renderApp({ onFlushReady: (f) => { flush = f; } });

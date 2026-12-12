@@ -176,6 +176,40 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("Delete, Backspace and Escape in select mode", () => {
+	it("Delete clears the selected range in one undo step and saves", async () => {
+		const { user, onSave } = renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		expect(rdgProps.rows.map((row: any) => [row.col0, row.col1, row.col2])).toEqual([["", "", "NYC"], ["", "", "LA"]]);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,,NYC\n,,LA"));
+		fireEvent.keyDown(cell(0, 0), { key: "z", ctrlKey: true });
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["Alice", "Bob"]);
+	});
+
+	it("Backspace clears only the active cell when there is no range, and is a no-op on an empty cell", async () => {
+		const { user, onSave } = renderApp({ initialData: "a,b\n1,\n" });
+		fireEvent.keyDown(cell(0, 0), { key: "Backspace" });
+		expect(rdgProps.rows[0].col0).toBe("");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("a,b\n,\n"));
+		onSave.mockClear();
+		fireEvent.keyDown(cell(0, 1), { key: "Backspace" });
+		expect(screen.getByText("Saved")).toBeInTheDocument();
+	});
+
+	it("Escape clears the range selection", () => {
+		renderApp();
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+		expect(rdgProps.columns[0].renderCell).toBeTypeOf("function");
+		fireEvent.keyDown(cell(0, 0), { key: "Escape" });
+		expect(rdgProps.columns[0].renderCell).toBeUndefined();
+	});
+});
+
 describe("smart sort", () => {
 	it("sorts decimals numerically and keeps blanks last in both directions", () => {
 		renderApp({ initialData: "n\n10.5\n\n10.25\n-1\n" });

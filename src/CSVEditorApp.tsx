@@ -908,6 +908,27 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		commitLatest(nextRows, columns, sortColumns, headerFieldCount);
 	}, [columns, commitLatest, headerFieldCount, rows, selectionRange, sortColumns, sortedRows]);
 
+	/**
+	 * Delete/Backspace: clear the selected range (or the active cell) as one
+	 * undo step. Field counts are untouched (cells past a short row's end are
+	 * already empty), and nothing is committed when every cell is already
+	 * empty, so the file is not marked dirty for a no-op.
+	 */
+	const clearSelectedCells = useCallback((range: SelectionRange) => {
+		const selectedIds = new Set(sortedRows.slice(range.start.rowIdx, range.end.rowIdx + 1).map(getRowId));
+		const selectedColumns = columns.slice(range.start.idx, range.end.idx + 1);
+		let changed = false;
+		const nextRows = rows.map((row) => {
+			if (!selectedIds.has(getRowId(row))) return row;
+			if (!selectedColumns.some((column) => (row[column.key] ?? "") !== "")) return row;
+			changed = true;
+			const cleared = { ...row };
+			for (const column of selectedColumns) cleared[column.key] = "";
+			return cleared;
+		});
+		if (changed) commitLatest(nextRows, columns, sortColumns, headerFieldCount);
+	}, [columns, commitLatest, headerFieldCount, rows, sortColumns, sortedRows]);
+
 	const handleCellKeyDown = useCallback(
 		(args: CellKeyDownArgs<Row>, event: CellKeyboardEvent) => {
 			const input = event.nativeEvent ?? event;
@@ -950,6 +971,20 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				const position = { rowIdx: args.rowIdx, idx: currentIdx };
 				if (selectionRange && !isInRange(position, selectionRange)) clearRangeSelection();
 				setContextMenu({ rowIdx: args.rowIdx, colIdx: currentIdx, x: bounds?.left ?? 0, y: bounds?.bottom ?? 0 });
+				return;
+			}
+
+			if ((input.key === "Delete" || input.key === "Backspace") && !input.ctrlKey && !input.metaKey && !input.altKey) {
+				event.preventGridDefault();
+				input.preventDefault();
+				const position = { idx: currentIdx, rowIdx: args.rowIdx };
+				clearSelectedCells(selectionRange && isInRange(position, selectionRange) ? selectionRange : { start: position, end: position });
+				return;
+			}
+
+			if (input.key === "Escape" && selectionRange) {
+				event.preventGridDefault();
+				clearRangeSelection();
 				return;
 			}
 
@@ -1015,7 +1050,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			}
 
 		},
-		[clearRangeSelection, columns, performRedo, performUndo, selectGridCell, selectionRange, sortedRows, swallowCellUndoRedo],
+		[clearRangeSelection, clearSelectedCells, columns, performRedo, performUndo, selectGridCell, selectionRange, sortedRows, swallowCellUndoRedo],
 		);
 
 	const handleCellCopy = useCallback((args: CellCopyArgs<Row>, event: ClipboardEvent<HTMLDivElement>) => {
