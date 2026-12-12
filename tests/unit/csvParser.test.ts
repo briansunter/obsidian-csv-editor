@@ -230,7 +230,14 @@ describe("serializeCSV", () => {
 	it("quotes a sole empty field when there is no trailing newline", () => {
 		expect(serializeCSV([""], [], ",", { trailingNewline: false })).toBe('""');
 		expect(serializeCSV([], [[""]], ",", { firstRowIsHeader: false, trailingNewline: false })).toBe('""');
-		expect(serializeCSV([""], [[""]], ",", { trailingNewline: false })).toBe('""\n""');
+		// Only the last record would vanish; the blank header line stays bare.
+		expect(serializeCSV([""], [[""]], ",", { trailingNewline: false })).toBe('\n""');
+	});
+
+	it("keeps blank lines between records bare", () => {
+		expect(serializeCSV(["a"], [["1"], [""], ["2"]], ",")).toBe("a\n1\n\n2\n");
+		expect(serializeCSV(["a"], [["1"], [""]], ",", { trailingNewline: true })).toBe("a\n1\n\n");
+		expect(serializeCSV(["a"], [["1"], [""]], ",", { trailingNewline: false })).toBe('a\n1\n""');
 	});
 
 	it("quotes a sole empty field when there is a trailing newline", () => {
@@ -307,6 +314,23 @@ describe("parse → serialize round-trip (byte-identical)", () => {
 		const out = serializeCSV(parsed.headers, parsed.rows, ",", {
 			eol: parsed.eol,
 			trailingNewline: parsed.trailingNewline,
+		});
+		expect(out).toBe(raw);
+	});
+
+	it.each([
+		["blank line between rows (LF)", "a,b\n1,2\n\n3,4\n", true],
+		["blank line between rows (CRLF)", "a,b\r\n1,2\r\n\r\n3,4\r\n", true],
+		["trailing blank line", "a,b\n1,2\n\n", true],
+		["blank first line", "\na,b\n1,2\n", true],
+		["headerless blank lines", "x\n\ny\n\n", false],
+		["quoted blank last line without trailing newline", 'a\n1\n""', true],
+	])("%s", (_name, raw, firstRowIsHeader) => {
+		const parsed = parseCSV(raw, ",", { firstRowIsHeader });
+		const out = serializeCSV(parsed.headers, parsed.rows, ",", {
+			eol: parsed.eol,
+			trailingNewline: parsed.trailingNewline,
+			firstRowIsHeader,
 		});
 		expect(out).toBe(raw);
 	});

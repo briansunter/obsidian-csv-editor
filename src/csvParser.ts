@@ -369,21 +369,23 @@ export function serializeCSV(
 		return bom;
 	}
 
+	const records: string[][] = [];
 	// Only emit header line when firstRowIsHeader is true (and there are headers)
-	const serializeLine = (fields: string[]): string => {
-		const line = fields.map((field) => quoteField(field, delimiter)).join(delimiter);
-		// A bare empty line is indistinguishable from no record after the parser
-		// removes a trailing separator. Quote a sole empty field so blank
-		// rows/headers created in the grid survive a save and reopen.
-		return fields.length === 1 && line === "" ? '""' : line;
-	};
-
 	if (firstRowIsHeader && headers.length > 0) {
-		lines.push(serializeLine(headers));
+		records.push(headers);
 	}
+	records.push(...rows);
 
-	for (const row of rows) {
-		lines.push(serializeLine(row));
+	for (let i = 0; i < records.length; i++) {
+		const fields = records[i]!;
+		const line = fields.map((field) => quoteField(field, delimiter)).join(delimiter);
+		// A bare blank line between other records round-trips unchanged, so it
+		// stays bare. Only a sole empty field that the parser would otherwise
+		// drop (the only record, or the last record with no trailing newline)
+		// is written as `""` so blank rows created in the grid survive a reopen.
+		const isLast = i === records.length - 1;
+		const wouldVanish = records.length === 1 || (isLast && !trailingNewline);
+		lines.push(fields.length === 1 && line === "" && wouldVanish ? '""' : line);
 	}
 
 	const body = lines.join(eol);

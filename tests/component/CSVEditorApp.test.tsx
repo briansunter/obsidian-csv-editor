@@ -176,6 +176,19 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("blank-line round-trip", () => {
+	it("keeps blank lines bare when another cell is edited and saved", async () => {
+		const { user, onSave } = renderApp({ initialData: "a,b\n1,2\n\n3,4\n" });
+		act(() => {
+			const next = [...rdgProps.rows];
+			next[0] = { ...next[0], col1: "9" };
+			rdgProps.onRowsChange(next, { indexes: [0], column: { idx: 1 } });
+		});
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("a,b\n1,9\n\n3,4\n"));
+	});
+});
+
 describe("column sheet tabs", () => {
 	it("filters any column and saves edits to the original rows, including empty values", async () => {
 		const { user, onSave } = renderApp({ initialData: "Name,Group,Note\nA,x,one\nB,y,two\nC,x,three\nD,,four" });
