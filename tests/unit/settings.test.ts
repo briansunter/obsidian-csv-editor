@@ -60,8 +60,14 @@ describe("sanitizeSettings", () => {
 	});
 
 	it("falls back to auto for unknown delimiter values", () => {
-		for (const bad of ["comma", ":", "", "  ", 0, null, [","]]) {
+		for (const bad of ["comma", '"', " ", "\n", "\r", "😀", "", "  ", 0, null, [","]]) {
 			expect(sanitizeSettings({ delimiter: bad }).delimiter).toBe("auto");
+		}
+	});
+
+	it("accepts a single-character custom delimiter", () => {
+		for (const delimiter of [":", "~", "^", "#"]) {
+			expect(sanitizeSettings({ delimiter }).delimiter).toBe(delimiter);
 		}
 	});
 
@@ -215,5 +221,77 @@ describe("CSVEditorSettingTab display guards", () => {
 		await captures[4]!.onChange!(false as never);
 		expect(plugin.settings.allowColumnResize).toBe(false);
 		expect(plugin.saveSettings).toHaveBeenCalledTimes(5);
+	});
+});
+
+describe("custom delimiter setting", () => {
+	function render(stored: Record<string, unknown>) {
+		const plugin = { settings: sanitizeSettings(stored), saveSettings: vi.fn(() => Promise.resolve()) };
+		const tab = new CSVEditorSettingTab({} as never, plugin as never);
+		const proto = Setting.prototype as unknown as Record<string, unknown>;
+		const originals = { addDropdown: proto.addDropdown, addText: proto.addText };
+		const dropdown: { value?: string; onChange?: (v: string) => Promise<void> } = {};
+		const text: { value?: string; maxLength?: number; onChange?: (v: string) => Promise<void> } = {};
+		proto.addDropdown = function (this: unknown, cb: (d: unknown) => void) {
+			const d = {
+				addOptions: () => d,
+				setValue: (v: string) => { dropdown.value = v; return d; },
+				onChange: (fn: (v: string) => Promise<void>) => { dropdown.onChange = fn; return d; },
+			};
+			cb(d);
+			return this;
+		};
+		proto.addText = function (this: unknown, cb: (t: unknown) => void) {
+			const inputEl = { maxLength: 0 };
+			const t = {
+				inputEl,
+				setPlaceholder: () => t,
+				setValue: (v: string) => { text.value = v; return t; },
+				onChange: (fn: (v: string) => Promise<void>) => { text.onChange = fn; return t; },
+			};
+			cb(t);
+			text.maxLength = inputEl.maxLength;
+			return this;
+		};
+		const rows = tab.getSettingDefinitions();
+		const visibleRow = (name: string) => {
+			const row = rows.find((r) => r.name === name)!;
+			const visible = (row as { visible?: boolean | (() => boolean) }).visible;
+			return typeof visible === "function" ? visible() : visible !== false;
+		};
+		try {
+			for (const row of rows) (row as { render: (s: unknown, g: unknown) => void }).render(new Setting(document.createElement("div")), {});
+		} finally {
+			proto.addDropdown = originals.addDropdown;
+			proto.addText = originals.addText;
+		}
+		return { plugin, tab, dropdown, text, visibleRow };
+	}
+
+	it("hides the custom row for presets and shows Custom… with the character otherwise", () => {
+		expect(render({ delimiter: "," }).visibleRow("Custom delimiter")).toBe(false);
+		const custom = render({ delimiter: ":" });
+		expect(custom.dropdown.value).toBe("custom");
+		expect(custom.text.value).toBe(":");
+		expect(custom.text.maxLength).toBe(1);
+		expect(custom.visibleRow("Custom delimiter")).toBe(true);
+	});
+
+	it("choosing Custom… reveals the row without changing the delimiter; a valid character applies", async () => {
+		const { plugin, tab, dropdown, text, visibleRow } = render({ delimiter: "," });
+		await dropdown.onChange!("custom");
+		expect(plugin.settings.delimiter).toBe(",");
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+		expect((tab as unknown as { updates: number }).updates).toBe(1);
+		expect(visibleRow("Custom delimiter")).toBe(true);
+		await text.onChange!('"');
+		await text.onChange!("");
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+		await text.onChange!(":");
+		expect(plugin.settings.delimiter).toBe(":");
+		expect(plugin.saveSettings).toHaveBeenCalledTimes(1);
+		await dropdown.onChange!(";");
+		expect(plugin.settings.delimiter).toBe(";");
+		expect(visibleRow("Custom delimiter")).toBe(false);
 	});
 });

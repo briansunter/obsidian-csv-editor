@@ -3,13 +3,17 @@ export const Platform = {
 };
 
 export class Plugin {}
-export class PluginSettingTab {}
+export class PluginSettingTab {
+	updates = 0;
+	update(): void { this.updates++; }
+}
 export class Setting {
 	setName(_name: string) { return this; }
 	setDesc(_desc: string) { return this; }
 	addDropdown(_cb: (d: unknown) => unknown) { return this; }
 	addToggle(_cb: (t: unknown) => unknown) { return this; }
 	addSlider(_cb: (s: unknown) => unknown) { return this; }
+	addText(_cb: (t: unknown) => unknown) { return this; }
 	/** Buttons created through addButton, so tests can click them. */
 	static buttons: { text: string; click: () => void }[] = [];
 	addButton(cb: (b: unknown) => unknown) {

@@ -522,6 +522,17 @@ describe("CSVEditorView recovery size cap", () => {
 	});
 });
 
+describe("CSVEditorView custom delimiter", () => {
+	it("uses a stored custom delimiter instead of sniffing", async () => {
+		const vault = makeFakeVault();
+		vault.seed("c.csv", "a:b\n1:2\n");
+		const plugin = await makePlugin({ delimiter: ":" });
+		await openFile(plugin, vault, "c.csv");
+		await waitForStubContent("a:b\n1:2\n");
+		expect(stubStore().props.delimiter).toBe(":");
+	});
+});
+
 describe("CSVEditorView background stash", () => {
 	it("stashes manual-save edits without writing them", async () => {
 		const vault = makeFakeVault();

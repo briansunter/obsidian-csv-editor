@@ -18,8 +18,21 @@ export const DEFAULT_SETTINGS: CSVEditorSettings = {
 	firstRowIsHeader: true,
 };
 
-/** Delimiter values the settings UI supports. Anything else falls back to "auto". */
+/** Delimiter presets in the settings dropdown. */
 export const VALID_DELIMITERS = ["auto", ",", ";", "\t", "|"] as const;
+
+/**
+ * A custom delimiter is any single character that cannot be confused with
+ * CSV structure: not a double quote (field quoting), CR or LF (record
+ * separators), or a space (field content).
+ */
+export function isValidCustomDelimiter(value: unknown): value is string {
+	return typeof value === "string" && [...value].length === 1 && value.length === 1 && !['"', "\r", "\n", " "].includes(value);
+}
+
+function isPresetDelimiter(value: string): boolean {
+	return (VALID_DELIMITERS as readonly string[]).includes(value);
+}
 
 /** Bounds for the auto-save delay slider (milliseconds). */
 export const MIN_AUTO_SAVE_DELAY = 100;
@@ -51,7 +64,7 @@ export function sanitizeSettings(raw: unknown): CSVEditorSettings {
 	const delimiter = record.delimiter;
 	return {
 		delimiter:
-			typeof delimiter === "string" && (VALID_DELIMITERS as readonly string[]).includes(delimiter)
+			typeof delimiter === "string" && (isPresetDelimiter(delimiter) || isValidCustomDelimiter(delimiter))
 				? delimiter
 				: DEFAULT_SETTINGS.delimiter,
 		autoSave: sanitizeBoolean(record.autoSave, DEFAULT_SETTINGS.autoSave),
@@ -63,10 +76,17 @@ export function sanitizeSettings(raw: unknown): CSVEditorSettings {
 
 export class CSVEditorSettingTab extends PluginSettingTab {
 	plugin: CSVEditorPlugin;
+	/** "Custom…" chosen in the dropdown before a character was entered. */
+	private customDelimiterSelected = false;
 
 	constructor(app: App, plugin: CSVEditorPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
+	}
+
+	/** Re-render so the custom-delimiter row's visibility is re-evaluated. */
+	private rerender(): void {
+		this.update();
 	}
 
 
@@ -85,17 +105,45 @@ export class CSVEditorSettingTab extends PluginSettingTab {
 							";": "Semicolon (;)",
 							"\t": "Tab",
 							"|": "Pipe (|)",
+							custom: "Custom…",
 						})
 						.setValue(
-							(VALID_DELIMITERS as readonly string[]).includes(this.plugin.settings.delimiter)
-								? this.plugin.settings.delimiter
-								: DEFAULT_SETTINGS.delimiter,
+							isPresetDelimiter(this.plugin.settings.delimiter)
+								? (this.customDelimiterSelected ? "custom" : this.plugin.settings.delimiter)
+								: isValidCustomDelimiter(this.plugin.settings.delimiter) ? "custom" : DEFAULT_SETTINGS.delimiter,
 						)
 						.onChange(async (value) => {
+							if (value === "custom") {
+								// Keep the current delimiter until a character is entered.
+								this.customDelimiterSelected = true;
+								this.rerender();
+								return;
+							}
+							this.customDelimiterSelected = false;
 							this.plugin.settings.delimiter = sanitizeSettings({ delimiter: value }).delimiter;
 							await this.plugin.saveSettings();
+							this.rerender();
 						}),
 				);
+			},
+		});
+
+		rows.push({
+			name: "Custom delimiter",
+			desc: "One character, such as : or ~. Not a double quote, space or line break.",
+			visible: () => this.customDelimiterSelected || !isPresetDelimiter(this.plugin.settings.delimiter),
+			render: (setting) => {
+				setting.addText((text) => {
+					text.inputEl.maxLength = 1;
+					text
+						.setPlaceholder(":")
+						.setValue(isPresetDelimiter(this.plugin.settings.delimiter) ? "" : this.plugin.settings.delimiter)
+						.onChange(async (value) => {
+							if (!isValidCustomDelimiter(value)) return;
+							this.plugin.settings.delimiter = value;
+							await this.plugin.saveSettings();
+						});
+				});
 			},
 		});
 

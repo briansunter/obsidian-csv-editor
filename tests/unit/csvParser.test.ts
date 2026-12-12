@@ -354,6 +354,13 @@ describe("parse → serialize round-trip (byte-identical)", () => {
 		expect(out).toBe(raw);
 	});
 
+	it("round-trips a custom delimiter and quotes fields that contain it", () => {
+		const raw = 'a:b\n"x:y":2\n';
+		const parsed = parseCSV(raw, ":");
+		expect(parsed.rows).toEqual([["x:y", "2"]]);
+		expect(serializeCSV(parsed.headers, parsed.rows, ":", parsed)).toBe(raw);
+	});
+
 	it("does not report line endings for a uniform file", () => {
 		expect(parseCSV("a\r\nb\r\n", ",").lineEndings).toBeUndefined();
 	});

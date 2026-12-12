@@ -48,7 +48,7 @@ Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous r
 
 | Setting | Default | Description |
 |---|---|---|
-| **Delimiter** | `Auto-detect` | Field separator. Auto-detect sniffs the file (falls back to comma), or pick comma, semicolon, tab, or pipe. |
+| **Delimiter** | `Auto-detect` | Field separator. Auto-detect sniffs the file (falls back to comma), or pick comma, semicolon, tab, pipe, or **Custom…** for any other single character (not a double quote, space or line break). |
 | **First row is header** | `on` | Treat the first row as column names. Turn off for headerless files so no data row is consumed as a header. |
 | **Auto-save** | `on` | Automatically save edits back to the file. |
 | **Auto-save delay** | `300 ms` | Debounce delay for auto-save (100–2000 ms). |
