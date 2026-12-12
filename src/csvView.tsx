@@ -1,4 +1,4 @@
-import { type App, FileView, Platform, TFile, WorkspaceLeaf } from "obsidian";
+import { type App, FileView, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactNode } from "react";
 import CSVEditorApp from "./CSVEditorApp";
@@ -21,7 +21,18 @@ export type ConflictAction = "reload" | "overwrite" | "keep";
 export interface RecoveredDraft {
 	content: string;
 	savedAt: number;
+	/** View that wrote the record; only it may clear the record without a matching save. */
+	owner?: string;
 }
+
+/**
+ * Largest draft (in UTF-16 code units) persisted to vault storage. Larger
+ * drafts stay in memory for this session only, and the user is told, instead
+ * of filling Obsidian's local storage (typically about 5 MB per origin).
+ */
+export const MAX_PERSISTED_RECOVERY_CHARS = 1_000_000;
+
+export type PersistResult = "saved" | "too-large" | "failed";
 
 const RECOVERY_KEY_PREFIX = "csv-editor-recovery:";
 
@@ -38,19 +49,29 @@ export function readPersistedRecovery(app: DraftStorage, path: string): Recovere
 		const value: unknown = app.loadLocalStorage(recoveryStorageKey(path));
 		if (!value || typeof value !== "object" || !("content" in value) || !("savedAt" in value)
 			|| typeof value.content !== "string" || typeof value.savedAt !== "number") return undefined;
-		return { content: value.content, savedAt: value.savedAt };
+		const owner = "owner" in value && typeof value.owner === "string" ? value.owner : undefined;
+		return { content: value.content, savedAt: value.savedAt, ...(owner ? { owner } : {}) };
 	} catch {
 		return undefined;
 	}
 }
 
-function writePersistedRecovery(app: DraftStorage, path: string, draft: RecoveredDraft | null): void {
+function writePersistedRecovery(app: DraftStorage, path: string, draft: RecoveredDraft | null): PersistResult {
+	if (draft !== null && draft.content.length > MAX_PERSISTED_RECOVERY_CHARS) {
+		// Drop any older, smaller persisted draft: it would resurrect stale edits.
+		writePersistedRecovery(app, path, null);
+		return "too-large";
+	}
 	try {
 		app.saveLocalStorage(recoveryStorageKey(path), draft);
+		return "saved";
 	} catch {
 		// The in-memory copy remains available when storage is full or unavailable.
+		return "failed";
 	}
 }
+
+let nextViewId = 0;
 
 /** Settings snapshot captured per render; used to detect live-appliable changes. */
 interface RenderedSettings {
@@ -81,6 +102,10 @@ export class CSVEditorView extends FileView {
 
 	private root: Root | null = null;
 	private plugin: CSVEditorPlugin;
+	/** Identifies this pane as the owner of recovery records it writes. */
+	private readonly viewId = `csv-view-${++nextViewId}`;
+	/** Paths already warned about an unpersistable recovery copy this session. */
+	private recoveryWarned = new Set<string>();
 	/** Monotonically increasing token used to discard stale async reads. */
 	private loadGeneration = 0;
 	private closing: Promise<void> | null = null;
@@ -127,6 +152,41 @@ export class CSVEditorView extends FileView {
 	constructor(leaf: WorkspaceLeaf, plugin: CSVEditorPlugin) {
 		super(leaf);
 		this.plugin = plugin;
+	}
+
+	/**
+	 * Store the unsaved draft for a path (in memory and in vault storage),
+	 * owned by this pane. Panes on the same file share one record per path.
+	 */
+	private stashRecovery(path: string, content: string): void {
+		const record: RecoveredDraft = { content, savedAt: Date.now(), owner: this.viewId };
+		CSVEditorView.recoveryByPath.set(path, { ...record });
+		const result = writePersistedRecovery(this.app, path, record);
+		if (result === "saved") {
+			this.recoveryWarned.delete(path);
+			return;
+		}
+		if (this.recoveryWarned.has(path)) return;
+		this.recoveryWarned.add(path);
+		const name = path.split("/").pop() ?? path;
+		const reason = result === "too-large"
+			? `are too large (${(content.length / 1_000_000).toFixed(1)} million characters) to keep a recovery copy`
+			: "could not be stored as a recovery copy";
+		new Notice(`CSV Sheet Editor: unsaved changes to ${name} ${reason} that survives restarting Obsidian. Save them before quitting.`, 10000);
+	}
+
+	/**
+	 * Remove the recovery record for a path when it belongs to this pane, or
+	 * when its content is already on disk (`diskContent`). A record another
+	 * pane wrote for different content is left alone.
+	 */
+	private clearRecovery(path: string, diskContent?: string): void {
+		const memory = CSVEditorView.recoveryByPath.get(path);
+		const persisted = readPersistedRecovery(this.app, path);
+		const removable = (record: RecoveredDraft | undefined) =>
+			record !== undefined && (record.owner === undefined || record.owner === this.viewId || record.content === diskContent);
+		if (memory && removable(memory)) CSVEditorView.recoveryByPath.delete(path);
+		if (persisted && removable(persisted)) writePersistedRecovery(this.app, path, null);
 	}
 
 	getViewType(): string {
@@ -181,6 +241,11 @@ export class CSVEditorView extends FileView {
 			const notice =
 				`Recovered unsaved changes from ${new Date(recovered.savedAt).toLocaleString()}; ` +
 				"review and save or discard.";
+			// This pane now holds the draft: claim the shared record so its
+			// own discard or save can clear it.
+			const claimed: RecoveredDraft = { ...recovered, owner: this.viewId };
+			CSVEditorView.recoveryByPath.set(file.path, { ...claimed });
+			writePersistedRecovery(this.app, file.path, claimed);
 			this.renderApp(file, recovered.content, { clearConflict: true, recoveryNotice: notice });
 			this.localRevision++;
 			this.dirty = true;
@@ -190,8 +255,7 @@ export class CSVEditorView extends FileView {
 		if (recovered) {
 			// The draft already reached disk (e.g. written outside this view).
 			// Drop it so it cannot resurface over a later external edit.
-			CSVEditorView.recoveryByPath.delete(file.path);
-			writePersistedRecovery(this.app, file.path, null);
+			this.clearRecovery(file.path, content);
 		}
 		this.renderApp(file, content, { clearConflict: true });
 	}
@@ -224,14 +288,12 @@ export class CSVEditorView extends FileView {
 			}
 			const draft = this.pendingDraft;
 			if ((this.dirty || this.saveError !== null) && draft !== null) {
-				const record: RecoveredDraft = { content: draft, savedAt: Date.now() };
-				CSVEditorView.recoveryByPath.set(file.path, { ...record });
-				writePersistedRecovery(this.app, file.path, record);
+				this.stashRecovery(file.path, draft);
 			} else {
-				// Clean close: no unsaved work remains, so drop any stale draft
-				// that an earlier failed session may have left behind.
-				CSVEditorView.recoveryByPath.delete(file.path);
-				writePersistedRecovery(this.app, file.path, null);
+				// Clean close: no unsaved work remains, so drop a draft this pane
+				// left behind (or one already on disk). Another pane's draft for
+				// the same file stays.
+				this.clearRecovery(file.path, this.baseDiskContent ?? undefined);
 			}
 			if (this.root) {
 				this.root.unmount();
@@ -256,9 +318,7 @@ export class CSVEditorView extends FileView {
 		const flushing = flush ? flush() : Promise.resolve();
 		const draft = this.pendingDraft;
 		if ((this.dirty || this.saveError !== null) && draft !== null) {
-			const record: RecoveredDraft = { content: draft, savedAt: Date.now() };
-			CSVEditorView.recoveryByPath.set(file.path, { ...record });
-			writePersistedRecovery(this.app, file.path, record);
+			this.stashRecovery(file.path, draft);
 		}
 		try {
 			await flushing;
@@ -639,8 +699,7 @@ export class CSVEditorView extends FileView {
 		}
 		this.flushPending = null;
 		this.discardPending = null;
-		CSVEditorView.recoveryByPath.delete(file.path);
-		writePersistedRecovery(this.app, file.path, null);
+		this.clearRecovery(file.path, content);
 		this.baseDiskContent = content;
 		this.saveError = null;
 		this.renderApp(file, content, { clearConflict: true, recoveryNotice: null });
@@ -687,8 +746,7 @@ export class CSVEditorView extends FileView {
 		// Keep a stashed draft that is newer than this write (e.g. stashed on
 		// quit while an older save was still in flight).
 		if (this.pendingDraft === null) {
-			CSVEditorView.recoveryByPath.delete(file.path);
-			writePersistedRecovery(this.app, file.path, null);
+			this.clearRecovery(file.path, content);
 		}
 		this.pushStateToApp();
 	}

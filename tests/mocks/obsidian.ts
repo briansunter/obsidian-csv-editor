@@ -27,3 +27,8 @@ export class FileView {}
 export class TFile {}
 export class WorkspaceLeaf {}
 export class App {}
+
+export const noticeMessages: string[] = [];
+export class Notice {
+	constructor(message: string, _timeout?: number) { noticeMessages.push(message); }
+}

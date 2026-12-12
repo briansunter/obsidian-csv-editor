@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile } from "obsidian";
-import { CSVEditorView, readPersistedRecovery, recoveryStorageKey } from "../../src/csvView";
+import { noticeMessages } from "../mocks/obsidian";
+import { CSVEditorView, MAX_PERSISTED_RECOVERY_CHARS, readPersistedRecovery, recoveryStorageKey } from "../../src/csvView";
 import CSVEditorPlugin from "../../src/main";
 import type { SaveCoordinator } from "../../src/saveCoordinator";
 
@@ -319,6 +320,83 @@ describe("CSVEditorView stale recovery", () => {
 		const reopened = await openFile(plugin, vault, "r.csv");
 		await waitForStubContent("h\nv2\n");
 		expect(reopened.getRecoveryNotice()).toBeNull();
+	});
+});
+
+describe("CSVEditorView shared recovery record", () => {
+	it("a clean second pane closing does not delete the other pane's draft", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("m.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const paneB = await openFile(plugin, vault, "m.csv");
+		await waitForStubContent("h\n1\n");
+		const paneA = await openFile(plugin, vault, "m.csv");
+		await waitForStubContent("h\n1\n");
+
+		simulateEdit("h\n1\nA\n");
+		// The stub routes the edit to whichever pane rendered last.
+		const [dirty, clean] = paneA.getPendingDraft() !== null ? [paneA, paneB] : [paneB, paneA];
+		expect(clean.getPendingDraft()).toBeNull();
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		await dirty.onUnloadFile(dirty.file!);
+		expect(readPersistedRecovery(dirty.app, "m.csv")?.content).toBe("h\n1\nA\n");
+
+		await clean.onUnloadFile(clean.file!);
+		expect(readPersistedRecovery(clean.app, "m.csv")?.content).toBe("h\n1\nA\n");
+		expect(CSVEditorView.recoveryByPath.get("m.csv")?.content).toBe("h\n1\nA\n");
+	});
+
+	it("a pane that recovers the draft owns it, so its discard clears it", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const vault = makeFakeVault();
+		vault.seed("m.csv", "h\n1\n");
+		vault.drafts.set(recoveryStorageKey("m.csv"), { content: "h\n1\ndraft\n", savedAt: 1, owner: "csv-view-old" });
+		const plugin = await makePlugin({ autoSave: false });
+		await openFile(plugin, vault, "m.csv");
+		await waitForStubContent("h\n1\ndraft\n");
+		stubStore().props.onDiscardRecovery();
+		await waitForStubContent("h\n1\n");
+		expect(readPersistedRecovery({ loadLocalStorage: (k: string) => vault.drafts.get(k) ?? null, saveLocalStorage: () => undefined } as never, "m.csv")).toBeUndefined();
+	});
+});
+
+describe("CSVEditorView recovery size cap", () => {
+	it("keeps an oversized draft in memory only and tells the user", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		noticeMessages.length = 0;
+		const vault = makeFakeVault();
+		vault.seed("big.csv", "h\n1\n");
+		vault.drafts.set(recoveryStorageKey("big.csv"), { content: "h\n1\nolder\n", savedAt: 1 });
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "big.csv");
+		await waitForStubContent("h\n1\nolder\n");
+		const big = "h\n" + "x".repeat(MAX_PERSISTED_RECOVERY_CHARS) + "\n";
+		simulateEdit(big);
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		await view.onUnloadFile(view.file!);
+
+		expect(CSVEditorView.recoveryByPath.get("big.csv")?.content).toBe(big);
+		// The older smaller draft is removed rather than left to resurface.
+		expect(vault.drafts.has(recoveryStorageKey("big.csv"))).toBe(false);
+		expect(noticeMessages).toHaveLength(1);
+		expect(noticeMessages[0]).toMatch(/too large .* recovery copy/);
+	});
+
+	it("tells the user when vault storage rejects the recovery copy", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		noticeMessages.length = 0;
+		const vault = makeFakeVault();
+		vault.seed("q.csv", "h\n1\n");
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "q.csv");
+		await waitForStubContent("h\n1\n");
+		(view.app as unknown as { saveLocalStorage: () => void }).saveLocalStorage = () => { throw new Error("QuotaExceededError"); };
+		simulateEdit("h\n1\n2\n");
+		vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
+		await view.onUnloadFile(view.file!);
+		expect(CSVEditorView.recoveryByPath.get("q.csv")?.content).toBe("h\n1\n2\n");
+		expect(noticeMessages[0]).toMatch(/could not be stored/);
 	});
 });
 
