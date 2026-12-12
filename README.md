@@ -54,11 +54,11 @@ Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous r
 | **Auto-save delay** | `300 ms` | Debounce delay for auto-save (100–2000 ms). |
 | **Column resizing** | `on` | Allow column widths to be resized by dragging. Mobile users may want to disable this. |
 
-When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand.
+When auto-save is off, the toolbar **Save** button writes the current grid to disk on demand. If you change **Delimiter** or **First row is header** while a file has unsaved edits and auto-save is off, the editor asks whether to save and switch, discard and switch, or cancel.
 
 ## Clipboard and draft recovery
 
-Select cells and use the system Copy, Cut, or Paste command. Obsidian supplies only the text from that clipboard event. If a save fails, the editor keeps a recovery draft in vault-specific storage.
+Select cells and use the system Copy, Cut, or Paste command. Obsidian supplies only the text from that clipboard event. If a save fails, or Obsidian quits or is sent to the background with unsaved edits, the editor keeps a recovery draft in vault-specific storage. Two panes showing the same file share one draft. Drafts over 1,000,000 characters are kept only until Obsidian closes, and the editor shows a notice asking you to save them.
 
 If a save failed in **1.0.0** and the draft has not been recovered, install [1.0.2](https://github.com/briansunter/obsidian-csv-editor/releases/tag/1.0.2), reopen the affected CSV in its original vault, and save the recovered changes. You can then install the latest release. Version 1.0.3 and later read only vault-scoped recovery records.
 
@@ -66,7 +66,7 @@ If a save failed in **1.0.0** and the draft has not been recovered, install [1.0
 
 CSVs are parsed and re-serialized with semantic round-trip guarantees. The detected delimiter, EOL style (`LF`, `CRLF`, or `CR`, including files that mix them line by line), trailing-newline presence, UTF-8 BOM, and jagged row widths are preserved when the data is unchanged. Serialization canonicalizes optional quotes around plain fields; fields containing the delimiter, double-quote, or newlines are quoted using RFC 4180 rules, with embedded quotes doubled.
 
-A double quote that appears after other text in an unquoted field (for example `27" monitor`) is kept as a literal character, as in Excel and most CSV libraries. The editor shows a formatting warning for it, and a save writes that field in quoted form. Spaces count as field content, so in `a, "b,c"` the quote does not start a quoted field and the comma inside it separates fields. Remove the space after the delimiter to keep such a value in one cell.
+A double quote that appears after other text in an unquoted field (for example `27" monitor`) is kept as a literal character, as in Excel and most CSV libraries. The editor shows a formatting warning for it, and a save writes that field in quoted form. While a file has formatting warnings, auto-save is paused and a banner explains what saving will change. Choose **Save anyway** to normalize the file, which resumes auto-save. The toolbar save asks for confirmation once. Spaces count as field content, so in `a, "b,c"` the quote does not start a quoted field and the comma inside it separates fields. Remove the space after the delimiter to keep such a value in one cell.
 
 The plugin preserves your column count: if some rows have fewer fields than the header, missing cells render as empty.
 
