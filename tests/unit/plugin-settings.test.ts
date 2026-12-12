@@ -125,6 +125,8 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		(plugin as any).addSettingTab = addSettingTab;
 		const registerEvent = vi.fn();
 		(plugin as any).registerEvent = registerEvent;
+		const commands: { id: string; name: string; hotkeys?: unknown; checkCallback: (checking: boolean) => boolean }[] = [];
+		(plugin as any).addCommand = vi.fn((command: (typeof commands)[number]) => { commands.push(command); return command; });
 		const domHandlers = new Map<string, () => void>();
 		(plugin as any).registerDomEvent = vi.fn((_target: unknown, name: string, cb: () => void) => { domHandlers.set(name, cb); });
 		let quitHandler: ((tasks: { add: (cb: () => Promise<unknown>) => void }) => void) | undefined;
@@ -140,6 +142,26 @@ describe("CSVEditorPlugin settings lifecycle", () => {
 		expect(registerExtensions).toHaveBeenCalledWith(["csv"], expect.any(String));
 		expect(addSettingTab).toHaveBeenCalledTimes(1);
 		expect(registerEvent).toHaveBeenCalledWith({ name: "quit" });
+
+		// Commands have no default hotkeys and only apply to an active CSV view.
+		expect(commands.map((c) => [c.id, c.name, c.hotkeys])).toEqual([
+			["save-csv-file", "Save CSV file", undefined],
+			["select-all-cells", "Select all cells", undefined],
+		]);
+		const activeView = makeView(plugin);
+		const run = vi.spyOn(activeView, "runCommand").mockReturnValue(true);
+		const canRun = vi.spyOn(activeView, "canRunCommands").mockReturnValue(true);
+		let active: unknown = null;
+		(plugin.app.workspace as any).getActiveViewOfType = () => active;
+		expect(commands[0]!.checkCallback(true)).toBe(false);
+		active = activeView;
+		expect(commands[0]!.checkCallback(true)).toBe(true);
+		expect(run).not.toHaveBeenCalled();
+		commands[0]!.checkCallback(false);
+		commands[1]!.checkCallback(false);
+		expect(run.mock.calls).toEqual([["save"], ["selectAll"]]);
+		canRun.mockReturnValue(false);
+		expect(commands[1]!.checkCallback(true)).toBe(false);
 
 		// On quit, every open CSV view gets a flush task; other views are skipped.
 		const view = makeView(plugin);

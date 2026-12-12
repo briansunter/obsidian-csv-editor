@@ -26,6 +26,21 @@ export default class CSVEditorPlugin extends Plugin {
 
 		this.addSettingTab(new CSVEditorSettingTab(this.app, this));
 
+		// No default hotkeys: Mod+S and Mod+A belong to core. Users can bind these.
+		const commandFor = (id: string, name: string, command: "save" | "selectAll") =>
+			this.addCommand({
+				id,
+				name,
+				checkCallback: (checking) => {
+					const view = this.app.workspace.getActiveViewOfType(CSVEditorView);
+					if (!view || !view.canRunCommands()) return false;
+					if (!checking) view.runCommand(command);
+					return true;
+				},
+			});
+		commandFor("save-csv-file", "Save CSV file", "save");
+		commandFor("select-all-cells", "Select all cells", "selectAll");
+
 		// Mobile apps can be killed in the background without quit/unload.
 		const stashAll = () => {
 			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CSV_EDITOR)) {

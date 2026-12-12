@@ -1,7 +1,7 @@
 import { type App, FileView, Notice, Platform, TFile, WorkspaceLeaf } from "obsidian";
 import { createRoot, type Root } from "react-dom/client";
 import type { ReactNode } from "react";
-import CSVEditorApp from "./CSVEditorApp";
+import CSVEditorApp, { type EditorCommands } from "./CSVEditorApp";
 import type CSVEditorPlugin from "./main";
 import { sniffDelimiter } from "./csvParser";
 import { promptSettingsSwitch, type SettingsSwitchChoice } from "./SettingsSwitchModal";
@@ -124,6 +124,8 @@ export class CSVEditorView extends FileView {
 	private pendingNormalization = false;
 	/** Commits an open cell editor without saving; provided by the App. */
 	private commitEditor: (() => void) | null = null;
+	/** Grid actions for the plugin's commands; provided by the App. */
+	private editorCommands: EditorCommands | null = null;
 	/** Reinterpreting settings the user declined to switch to (Cancel). */
 	private declinedSettings: { delimiter: string; firstRowIsHeader: boolean } | null = null;
 	/** Serializes settings-switch prompts across panes. */
@@ -600,6 +602,9 @@ export class CSVEditorView extends FileView {
 				onCommitEditorReady={(commit) => {
 					this.commitEditor = commit;
 				}}
+				onCommandsReady={(commands) => {
+					this.editorCommands = commands;
+				}}
 				onSave={async (csvText) => {
 					await this.saveToDisk(file, csvText);
 				}}
@@ -652,6 +657,7 @@ export class CSVEditorView extends FileView {
 		this.declinedSettings = null;
 		this.held = this.pendingNormalization;
 		this.commitEditor = null;
+		this.editorCommands = null;
 		this.sessionId++;
 		if (opts?.clearConflict) {
 			this.conflict = null;
@@ -686,6 +692,19 @@ export class CSVEditorView extends FileView {
 
 		this.root = createRoot(container);
 		this.root.render(this.buildAppElement(file, content));
+	}
+
+	/** Run a grid command; false when the view has no mounted grid. */
+	runCommand(command: keyof EditorCommands): boolean {
+		const commands = this.editorCommands;
+		if (!commands || this.disposed || !this.root) return false;
+		commands[command]();
+		return true;
+	}
+
+	/** True when a grid is mounted and can take commands. */
+	canRunCommands(): boolean {
+		return this.editorCommands !== null && !this.disposed && this.root !== null;
 	}
 
 	/** True when the most recent save attempt failed. */

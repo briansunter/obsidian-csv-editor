@@ -522,6 +522,26 @@ describe("CSVEditorView recovery size cap", () => {
 	});
 });
 
+describe("CSVEditorView commands", () => {
+	it("runs grid commands only while a grid is mounted", async () => {
+		const vault = makeFakeVault();
+		vault.seed("k.csv", "a\n1\n");
+		const plugin = await makePlugin({});
+		const view = await openFile(plugin, vault, "k.csv");
+		await waitForStubContent("a\n1\n");
+		expect(view.canRunCommands()).toBe(false);
+		const commands = { save: vi.fn(), selectAll: vi.fn() };
+		stubStore().props.onCommandsReady(commands);
+		expect(view.canRunCommands()).toBe(true);
+		expect(view.runCommand("selectAll")).toBe(true);
+		expect(commands.selectAll).toHaveBeenCalledTimes(1);
+		await view.onUnloadFile(view.file!);
+		expect(view.canRunCommands()).toBe(false);
+		expect(view.runCommand("save")).toBe(false);
+		expect(commands.save).not.toHaveBeenCalled();
+	});
+});
+
 describe("CSVEditorView custom delimiter", () => {
 	it("uses a stored custom delimiter instead of sniffing", async () => {
 		const vault = makeFakeVault();

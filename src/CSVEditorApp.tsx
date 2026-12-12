@@ -66,6 +66,8 @@ interface CSVEditorAppProps {
 	onDiscardRecovery?: () => void;
 	/** Reports whether auto-save is paused for formatting warnings. */
 	onHoldChange?: (held: boolean) => void;
+	/** Called once on mount with actions the plugin exposes as Obsidian commands. */
+	onCommandsReady?: (commands: EditorCommands) => void;
 	/** Called once on mount with a function that commits an open cell editor without saving. */
 	onCommitEditorReady?: (commit: () => void) => void;
 	/**
@@ -73,6 +75,14 @@ interface CSVEditorAppProps {
 	 * keep auto-save paused until the user chooses Save anyway.
 	 */
 	pendingNormalization?: boolean;
+}
+
+/** Grid actions bound to Obsidian commands (no default hotkeys). */
+export interface EditorCommands {
+	/** Same as the toolbar save: asks once before normalizing a file with warnings. */
+	save: () => void;
+	/** Select every visible cell as one range. */
+	selectAll: () => void;
 }
 
 interface ContextMenuState {
@@ -93,7 +103,7 @@ export function normalizeSummary(diagnostics: readonly CsvDiagnostic[]): string 
 	return `Saving rewrites the file in standard CSV form: ${effects.join("; ")}.`;
 }
 
-export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices, onDiscardRecovery, onHoldChange, onCommitEditorReady, pendingNormalization = false }: CSVEditorAppProps) {
+export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices, onDiscardRecovery, onHoldChange, onCommitEditorReady, onCommandsReady, pendingNormalization = false }: CSVEditorAppProps) {
 	const parsedCSV = useMemo(() => parseCSVWithDiagnostics(initialData, delimiter, { firstRowIsHeader }), [delimiter, initialData, firstRowIsHeader]);
 	// Preserve the original file's encoding and line-structure metadata on save.
 	const serializeOptions = useMemo<SerializeOptions>(
@@ -379,6 +389,29 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		}
 		void saveAnyway();
 	}, [hasFormattingWarnings, normalizeConfirmed, saveAnyway]);
+
+	const selectAllCells = useCallback(() => {
+		if (sortedRows.length === 0 || columns.length === 0) return;
+		const start = { idx: 0, rowIdx: 0 };
+		const end = { idx: columns.length - 1, rowIdx: sortedRows.length - 1 };
+		selectionAnchor.current = start;
+		selectionFocus.current = end;
+		setSelectionRange(normalizeRange(start, end));
+	}, [columns.length, sortedRows.length]);
+
+	// Commands call through a ref so the registered wrappers stay stable while
+	// always reaching the latest grid state.
+	const commandsRef = useRef<EditorCommands>({ save: () => undefined, selectAll: () => undefined });
+	useEffect(() => {
+		commandsRef.current = { save: requestManualSave, selectAll: selectAllCells };
+	});
+	useEffect(() => {
+		onCommandsReady?.({
+			save: () => commandsRef.current.save(),
+			selectAll: () => commandsRef.current.selectAll(),
+		});
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- Register stable command wrappers once per mounted session.
+	}, []);
 
 	const handleRetrySave = useCallback(() => {
 		if (onRetrySave) {

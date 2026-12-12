@@ -41,8 +41,14 @@ For a manual installation:
 | Paste at active cell | Cmd/Ctrl+V |
 | Undo | Cmd/Ctrl+Z |
 | Redo | Cmd/Ctrl+Shift+Z (or Cmd/Ctrl+Y) |
+| Clear selected cells | Delete / Backspace |
+| Clear range selection | Escape |
 
 Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous row at the start.
+
+The command palette has **CSV Sheet Editor: Save CSV file** and **CSV Sheet Editor: Select all cells**. They have no default hotkeys, so they don't clash with Obsidian's own Cmd/Ctrl+S and Cmd/Ctrl+A. Assign hotkeys under **Settings → Hotkeys** if you want them.
+
+Right-click a cell and choose **Rename column** to rename that column. Sorting compares numbers numerically, including decimals and negatives, and keeps empty cells at the bottom.
 
 ## Settings
 

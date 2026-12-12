@@ -176,6 +176,34 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("command actions", () => {
+	it("Select all then Delete clears every cell; Save goes through the normal save", async () => {
+		let commands: { save: () => void; selectAll: () => void } | undefined;
+		const { onSave } = renderApp({ onCommandsReady: (c) => { commands = c; } });
+		act(() => commands!.selectAll());
+		expect(rdgProps.columns[0].renderCell).toBeTypeOf("function");
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		expect(rdgProps.rows.map((row: any) => [row.col0, row.col1, row.col2])).toEqual([["", "", ""], ["", "", ""]]);
+		act(() => commands!.save());
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,,\n,,"));
+	});
+
+	it("the save command asks before normalizing a file with warnings", () => {
+		let commands: { save: () => void; selectAll: () => void } | undefined;
+		const { onSave } = renderApp({ initialData: 'a,"b\nc,d', onCommandsReady: (c) => { commands = c; } });
+		act(() => commands!.save());
+		expect(screen.getByRole("dialog", { name: "Save and normalize formatting" })).toBeInTheDocument();
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
+	it("select all is a no-op on an empty grid", () => {
+		let commands: { save: () => void; selectAll: () => void } | undefined;
+		renderApp({ initialData: "", onCommandsReady: (c) => { commands = c; } });
+		act(() => commands!.selectAll());
+		expect(rdgProps.columns?.[0]?.renderCell).toBeUndefined();
+	});
+});
+
 describe("context menu rename", () => {
 	it("renames the right-clicked column", async () => {
 		const { user, onSave } = renderApp();
