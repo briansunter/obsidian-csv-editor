@@ -155,3 +155,19 @@ export function getCellPositionFromElement(el: Element): Position | null {
 
 	return { idx: colIdx, rowIdx };
 }
+
+const NUMERIC_RE = /^\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\s*$/;
+
+/**
+ * Compare two non-empty cell values for sorting: numbers numerically
+ * (decimals and negatives included), otherwise a locale-aware, case-
+ * insensitive compare that still orders embedded digit runs naturally.
+ */
+export function compareCellValues(a: string, b: string): number {
+	if (a === b) return 0;
+	if (NUMERIC_RE.test(a) && NUMERIC_RE.test(b)) {
+		const diff = Number(a) - Number(b);
+		if (diff !== 0) return diff < 0 ? -1 : 1;
+	}
+	return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0);
+}

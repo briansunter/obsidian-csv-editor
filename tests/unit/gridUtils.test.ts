@@ -1,3 +1,4 @@
+import { compareCellValues } from "../../src/gridUtils";
 import { describe, expect, it } from "vitest";
 import { createRow, getRowFieldCount, ROW_ID_KEY } from "../../src/clipboardUtils";
 import {
@@ -301,5 +302,17 @@ describe("remapSortKeys", () => {
 		expect(remapSortKeys([{ columnKey: "name", direction: "ASC" }], { type: "insert", index: 0 })).toEqual([
 			{ columnKey: "name", direction: "ASC" },
 		]);
+	});
+});
+
+describe("compareCellValues", () => {
+	const sorted = (values: string[]) => [...values].sort(compareCellValues);
+	it("sorts decimals, negatives and exponents numerically", () => {
+		expect(sorted(["10.25", "10.5", "-3", "2", "1e3", ".5"])).toEqual(["-3", ".5", "2", "10.25", "10.5", "1e3"]);
+	});
+	it("sorts text naturally and case-insensitively, with a stable tie-break", () => {
+		expect(sorted(["item10", "Item2", "item1"])).toEqual(["item1", "Item2", "item10"]);
+		expect(compareCellValues("a", "A")).not.toBe(0);
+		expect(compareCellValues("x", "x")).toBe(0);
 	});
 });

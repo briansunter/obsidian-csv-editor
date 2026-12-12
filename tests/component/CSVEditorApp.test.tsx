@@ -176,6 +176,16 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("smart sort", () => {
+	it("sorts decimals numerically and keeps blanks last in both directions", () => {
+		renderApp({ initialData: "n\n10.5\n\n10.25\n-1\n" });
+		act(() => rdgProps.onSortColumnsChange([{ columnKey: "col0", direction: "ASC" }]));
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["-1", "10.25", "10.5", ""]);
+		act(() => rdgProps.onSortColumnsChange([{ columnKey: "col0", direction: "DESC" }]));
+		expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["10.5", "10.25", "-1", ""]);
+	});
+});
+
 describe("mixed line endings", () => {
 	it("keeps each row's terminator when another cell is edited, and uses the first style for new rows", async () => {
 		const { user, onSave } = renderApp({ initialData: "a,b\r\n1,2\n3,4\r\n" });

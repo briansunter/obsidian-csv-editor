@@ -35,7 +35,7 @@ import {
 	type Row,
 	type SelectionRange,
 } from "./clipboardUtils";
-import { getCellPositionFromElement, getMaxRowLength, getNextTabPosition, objectsToRowsWithFieldCounts, rebuildRow, remapSortKeys } from "./gridUtils";
+import { compareCellValues, getCellPositionFromElement, getMaxRowLength, getNextTabPosition, objectsToRowsWithFieldCounts, rebuildRow, remapSortKeys } from "./gridUtils";
 import { createHistory, pushSnapshot, undo as historyUndo, redo as historyRedo, type HistoryState, type GridSnapshot } from "./history";
 import { RenameColumnDialog } from "./RenameColumnDialog";
 import { CellMenu } from "./CellMenu";
@@ -221,7 +221,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			for (const sort of sortColumns) {
 				const aVal = a[sort.columnKey] ?? "";
 				const bVal = b[sort.columnKey] ?? "";
-				const comparison = aVal.localeCompare(bVal, undefined, { numeric: true });
+				// Empty cells sort last in both directions.
+				if ((aVal === "") !== (bVal === "")) return aVal === "" ? 1 : -1;
+				const comparison = compareCellValues(aVal, bVal);
 				if (comparison !== 0) {
 					return sort.direction === "ASC" ? comparison : -comparison;
 				}
