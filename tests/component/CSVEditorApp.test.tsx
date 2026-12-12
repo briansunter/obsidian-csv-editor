@@ -176,6 +176,31 @@ afterEach(() => {
 	rdgProps = {};
 });
 
+describe("save status", () => {
+	it("shows Saving…, then Saved, and Save failed when the write rejects", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		let finish!: () => void;
+		const onSave = vi.fn()
+			.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }))
+			.mockRejectedValueOnce(new Error("disk full"));
+		const { user } = renderApp({ onSave });
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(screen.getByText("Saving…")).toBeInTheDocument());
+		await act(async () => { finish(); });
+		await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
+		fireEvent.keyDown(cell(0, 1), { key: "Delete" });
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(screen.getByText("Save failed")).toBeInTheDocument());
+	});
+
+	it("says auto-save is paused while formatting warnings hold edits", () => {
+		renderApp({ initialData: 'a,b\n1,27"\n', autoSave: true });
+		fireEvent.keyDown(cell(0, 0), { key: "Delete" });
+		expect(screen.getByText("Unsaved changes (auto-save paused)")).toBeInTheDocument();
+	});
+});
+
 describe("Delete, Backspace and Escape in select mode", () => {
 	it("Delete clears the selected range in one undo step and saves", async () => {
 		const { user, onSave } = renderApp();

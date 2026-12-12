@@ -188,7 +188,15 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const [coordinator] = useState(
 		() =>
 			new SaveCoordinator({
-				save: onSave,
+				save: async (text) => {
+					setSaveStatus("Saving…");
+					try {
+						await onSave(text);
+					} catch (error) {
+						setSaveStatus("Save failed");
+						throw error;
+					}
+				},
 				autoSave,
 				autoSaveDelay,
 				held: parsedCSV.diagnostics.length > 0,
@@ -1498,7 +1506,9 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			<div className="csv-grid-summary" role="status">
 				<span>{activeTabValue !== null ? `${sortedRows.length} of ` : ""}{rows.length} {rows.length === 1 ? "row" : "rows"}</span>
 				<span>{columns.length} {columns.length === 1 ? "column" : "columns"}</span>
-				<span className="csv-save-status">{saveStatus}</span>
+				<span className="csv-save-status" aria-live="polite">
+					{hasFormattingWarnings && autoSave && saveStatus === "Unsaved changes" ? "Unsaved changes (auto-save paused)" : saveStatus}
+				</span>
 			</div>
 			{portalHost && contextMenu &&
 				createPortal(
