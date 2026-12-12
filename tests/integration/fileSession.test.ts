@@ -668,28 +668,74 @@ it("applies presentation changes to a dirty grid without writing a manual-save f
 	expect(view.getPendingDraft()).toBe("draft");
 });
 
-it("refreshes the delimiter only after the current edits are saved", async () => {
+it("Save and switch: saves the edits, then applies the delimiter (a failed save keeps the grid)", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => undefined);
 	const vault = makeFakeVault();
 	vault.seed("a.csv", "a,b");
 	const plugin = await makePlugin({ autoSave: false });
 	const view = await openFile(plugin, vault, "a.csv");
 	await waitForStubContent("a,b");
+	const prompt = vi.fn().mockResolvedValue("save");
+	view.promptSettingsSwitch = prompt;
 	simulateEdit("edited,b");
 	plugin.settings.delimiter = ";";
 	expect(await view.applyPresentationSettings()).toBe(false);
 	vault.setModifyImpl(() => Promise.reject(new Error("disk full")));
 	await view.refresh();
+	expect(prompt).toHaveBeenCalledWith("a.csv");
 	await vi.waitFor(() => expect(stubStore().props.saveError).toBeInstanceOf(Error));
 	expect(stubStore().props.delimiter).toBe(",");
-	expect(view.hasSaveError()).toBe(true);
-	expect(view.getSaveError()).toEqual(new Error("disk full"));
-	stubStore().props.onDismissNotices();
-	expect(view.hasSaveError()).toBe(false);
 	expect(view.getPendingDraft()).toBe("edited,b");
 	vault.setModifyImpl(null);
 	await view.refresh();
 	await waitForStubContent("edited,b");
+	expect(vault.content("a.csv")).toBe("edited,b");
 	expect(stubStore().props.delimiter).toBe(";");
+});
+
+it("Discard and switch: drops the edits without writing and applies the setting", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "a,b");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("a,b");
+	view.promptSettingsSwitch = vi.fn().mockResolvedValue("discard");
+	simulateEdit("edited,b");
+	plugin.settings.firstRowIsHeader = false;
+	await view.refresh();
+	await vi.waitFor(() => expect(stubStore().props.firstRowIsHeader).toBe(false));
+	expect(stubStore().props.initialData).toBe("a,b");
+	expect(vault.writes).toHaveLength(0);
+	expect(view.getPendingDraft()).toBeNull();
+});
+
+it("Cancel: keeps the edits and the current settings, and writes nothing", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "a,b");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("a,b");
+	view.promptSettingsSwitch = vi.fn().mockResolvedValue("cancel");
+	simulateEdit("edited,b");
+	plugin.settings.delimiter = ";";
+	await view.refresh();
+	expect(vault.writes).toHaveLength(0);
+	expect(stubStore().props.delimiter).toBe(",");
+	expect(view.getPendingDraft()).toBe("edited,b");
+});
+
+it("does not prompt for a clean file or a presentation-only refresh", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "a,b");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("a,b");
+	const prompt = vi.fn();
+	view.promptSettingsSwitch = prompt;
+	plugin.settings.delimiter = ";";
+	await view.refresh();
+	await vi.waitFor(() => expect(stubStore().props.delimiter).toBe(";"));
+	expect(prompt).not.toHaveBeenCalled();
 });
 
 it("keeps the dirty grid when an external file cannot be reloaded", async () => {

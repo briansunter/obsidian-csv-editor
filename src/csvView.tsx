@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import CSVEditorApp from "./CSVEditorApp";
 import type CSVEditorPlugin from "./main";
 import { sniffDelimiter } from "./csvParser";
+import { promptSettingsSwitch, type SettingsSwitchChoice } from "./SettingsSwitchModal";
 
 export const VIEW_TYPE_CSV_EDITOR = "csv-editor";
 
@@ -109,6 +110,9 @@ export class CSVEditorView extends FileView {
 	private sessionId = 0;
 	/** Incremented on every onDirtyChange(true); guards refresh against edits. */
 	private localRevision = 0;
+	/** Asks how to handle unsaved edits before a reinterpreting settings change. Replaceable in tests. */
+	promptSettingsSwitch: (fileName: string) => Promise<SettingsSwitchChoice> = (fileName) =>
+		promptSettingsSwitch(this.app, fileName);
 	/** Settings the current root was rendered with; null before the first render. */
 	private renderedSettings: RenderedSettings | null = null;
 	/**
@@ -270,7 +274,42 @@ export class CSVEditorView extends FileView {
 	 * without needing to close and reopen the file.
 	 */
 	async refresh(): Promise<void> {
-		if (this.flushPending) {
+		const prev = this.renderedSettings;
+		const cur = this.plugin.settings;
+		const reinterprets = prev !== null &&
+			(prev.delimiter !== cur.delimiter || prev.firstRowIsHeader !== cur.firstRowIsHeader);
+		if (reinterprets && prev && this.file) {
+			// Auto-save on: write pending edits first, as before. Auto-save off
+			// (or a save that cannot run): never save silently; ask instead.
+			if (prev.autoSave && this.flushPending) {
+				try {
+					await this.flushPending();
+				} catch {
+					// Already logged inside flush
+				}
+				if (this.disposed) return;
+			}
+			if (this.dirty) {
+				const file = this.file;
+				const choice = await this.promptSettingsSwitch(file.name);
+				if (this.disposed || this.activeFile !== file) return;
+				if (choice === "cancel") return;
+				if (choice === "discard") {
+					await this.reloadFromDisk(file);
+					return;
+				}
+				const draft = this.pendingDraft;
+				if (draft !== null && this.flushPending) {
+					try {
+						await this.flushPending(draft);
+					} catch {
+						// saveToDisk surfaced the error; keep the unsaved grid.
+					}
+				}
+				if (this.disposed || this.dirty) return;
+			}
+		}
+		if (this.flushPending && !reinterprets) {
 			try {
 				await this.flushPending();
 			} catch {

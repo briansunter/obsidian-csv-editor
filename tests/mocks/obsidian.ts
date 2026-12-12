@@ -10,6 +10,18 @@ export class Setting {
 	addDropdown(_cb: (d: unknown) => unknown) { return this; }
 	addToggle(_cb: (t: unknown) => unknown) { return this; }
 	addSlider(_cb: (s: unknown) => unknown) { return this; }
+	addButton(_cb: (b: unknown) => unknown) { return this; }
+}
+/** Minimal Modal: open() immediately closes, so a prompt resolves to its default. */
+export class Modal {
+	app: unknown;
+	contentEl = { createEl: () => ({}), empty: () => undefined };
+	titleEl = { setText: () => undefined };
+	constructor(app: unknown) { this.app = app; }
+	onOpen(): void {}
+	onClose(): void {}
+	open(): void { this.onOpen(); this.onClose(); }
+	close(): void { this.onClose(); }
 }
 export class FileView {}
 export class TFile {}
