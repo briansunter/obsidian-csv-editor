@@ -183,6 +183,12 @@ export class CSVEditorView extends FileView {
 			this.pendingDraft = recovered.content;
 			return;
 		}
+		if (recovered) {
+			// The draft already reached disk (e.g. written outside this view).
+			// Drop it so it cannot resurface over a later external edit.
+			CSVEditorView.recoveryByPath.delete(file.path);
+			writePersistedRecovery(this.app, file.path, null);
+		}
 		this.renderApp(file, content, { clearConflict: true });
 	}
 

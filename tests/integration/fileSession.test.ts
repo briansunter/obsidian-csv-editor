@@ -282,6 +282,25 @@ describe("CSVEditorView self-write echoes", () => {
 	});
 });
 
+describe("CSVEditorView stale recovery", () => {
+	it("drops a recovery record that already matches the disk", async () => {
+		const vault = makeFakeVault();
+		vault.seed("r.csv", "h\nv1\n");
+		vault.drafts.set(recoveryStorageKey("r.csv"), { content: "h\nv1\n", savedAt: 1 });
+		const plugin = await makePlugin({ autoSave: false });
+		const view = await openFile(plugin, vault, "r.csv");
+		await waitForStubContent("h\nv1\n");
+		expect(view.getRecoveryNotice()).toBeNull();
+		expect(vault.drafts.has(recoveryStorageKey("r.csv"))).toBe(false);
+
+		// A later external edit must not be shadowed by the old draft on reopen.
+		vault.externalWrite("r.csv", "h\nv2\n");
+		const reopened = await openFile(plugin, vault, "r.csv");
+		await waitForStubContent("h\nv2\n");
+		expect(reopened.getRecoveryNotice()).toBeNull();
+	});
+});
+
 describe("CSVEditorView quit flush", () => {
 	it("writes a debounced edit to disk on quit and clears the recovery record", async () => {
 		const vault = makeFakeVault();
