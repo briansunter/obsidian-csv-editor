@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -618,13 +618,12 @@ describe("shift-click selection anchor", () => {
 // ─── Diagnostics banner for malformed input ───────────────────────────────────
 
 describe("diagnostics banner", () => {
-	it("shows a dismissible warning for malformed CSV", async () => {
-		const user = userEvent.setup();
+	it("shows a persistent warning for malformed CSV that explains the normalizing save", () => {
 		render(
 			<CSVEditorApp
 				initialData={'Name,Age\n"Alice,30\nBob,25'}
 				delimiter=","
-				autoSave={false}
+				autoSave={true}
 				autoSaveDelay={0}
 				allowColumnResize={true}
 				firstRowIsHeader={true}
@@ -634,12 +633,53 @@ describe("diagnostics banner", () => {
 		const alert = screen.getByRole("alert");
 		expect(alert.textContent).toMatch(/formatting issue/);
 		expect(alert.textContent).toMatch(/Record 2, field 1/);
-		await user.click(screen.getByRole("button", { name: "Dismiss" }));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(alert.textContent).toMatch(/Auto-save is paused/);
+		expect(alert.textContent).toMatch(/unclosed quote is closed/);
+		expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Save anyway" })).toBeInTheDocument();
 	});
 
-	it("shows a dismissible warning for an unclosed quote", async () => {
+	it("pauses auto-save while warnings exist; Save anyway normalizes, clears warnings and resumes auto-save", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const onSave = vi.fn().mockResolvedValue(undefined);
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+		render(
+			<CSVEditorApp
+				initialData={'a,b\n1,27"\n'}
+				delimiter=","
+				autoSave={true}
+				autoSaveDelay={50}
+				allowColumnResize={true}
+				firstRowIsHeader={true}
+				onSave={onSave}
+			/>,
+		);
+		act(() => {
+			const next = [...rdgProps.rows];
+			next[0] = { ...next[0], col0: "2" };
+			rdgProps.onRowsChange(next, { indexes: [0], column: { idx: 0 } });
+		});
+		await act(async () => { vi.advanceTimersByTime(500); });
+		expect(onSave).not.toHaveBeenCalled();
+
+		await user.click(screen.getByRole("button", { name: "Save anyway" }));
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith('a,b\n2,"27"""\n'));
+		await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+
+		act(() => {
+			const next = [...rdgProps.rows];
+			next[0] = { ...next[0], col0: "3" };
+			rdgProps.onRowsChange(next, { indexes: [0], column: { idx: 0 } });
+		});
+		await act(async () => { vi.advanceTimersByTime(500); });
+		await waitFor(() => expect(onSave).toHaveBeenLastCalledWith('a,b\n3,"27"""\n'));
+		vi.useRealTimers();
+	});
+
+	it("a manual save asks for confirmation once", async () => {
 		const user = userEvent.setup();
+		const onSave = vi.fn().mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
 		render(
 			<CSVEditorApp
 				initialData={'a,"b\nc,d'}
@@ -648,13 +688,24 @@ describe("diagnostics banner", () => {
 				autoSaveDelay={0}
 				allowColumnResize={true}
 				firstRowIsHeader={true}
-				onSave={vi.fn().mockResolvedValue(undefined)}
+				onSave={onSave}
 			/>,
 		);
-		const alert = screen.getByRole("alert");
-		expect(alert.textContent).toMatch(/formatting issue/);
-		await user.click(screen.getByRole("button", { name: "Dismiss" }));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		const dialog = screen.getByRole("dialog", { name: "Save and normalize formatting" });
+		expect(dialog.textContent).toMatch(/formatting issues/);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		expect(onSave).not.toHaveBeenCalled();
+
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save anyway" }));
+		await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+		// The first attempt failed: warnings stay, but the next manual save does not ask again.
+		expect(screen.getAllByRole("alert")[0]!.textContent).toMatch(/formatting issue/);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
 	});
 });
 
@@ -1071,8 +1122,8 @@ describe("small single-branch covers", () => {
 			/>,
 		);
 		expect(screen.getByRole("alert").textContent).toMatch(/2 formatting issues/);
-		await user.click(screen.getByRole("button", { name: "Dismiss" }));
-		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(screen.getByRole("alert").textContent).toMatch(/quotes followed by more text/);
+		void user;
 	});
 
 	it("save-error banner without a message renders the bare label", () => {

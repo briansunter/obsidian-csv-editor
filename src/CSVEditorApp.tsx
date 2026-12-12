@@ -17,6 +17,7 @@ import {
 	type SortColumn,
 } from "react-data-grid";
 import { EditorCommitContext } from "./editorCommit";
+import { NormalizeConfirmDialog } from "./NormalizeConfirmDialog";
 import { parseCSVWithDiagnostics, serializeCSV, type CsvDiagnostic, type CsvEol, type SerializeOptions } from "./csvParser";
 import {
 	createRow,
@@ -70,6 +71,17 @@ interface ContextMenuState {
 	colIdx: number;
 	x: number;
 	y: number;
+}
+
+/** Plain-language description of what a normalizing save rewrites. */
+export function normalizeSummary(diagnostics: readonly CsvDiagnostic[]): string {
+	const messages = new Set(diagnostics.map((d) => d.message));
+	const effects: string[] = [];
+	if (messages.has("quote inside unquoted field")) effects.push("fields with stray quotes are rewritten in quoted form");
+	if (messages.has("text after closing quote before delimiter or newline")) effects.push("quotes followed by more text in the same field are removed and the text is merged");
+	if (messages.has("unterminated quoted field")) effects.push("the unclosed quote is closed at the end of the file, keeping the rest of the file in that cell");
+	if (effects.length === 0) return "Saving rewrites the file in standard CSV form.";
+	return `Saving rewrites the file in standard CSV form: ${effects.join("; ")}.`;
 }
 
 export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSaveDelay, allowColumnResize, firstRowIsHeader = true, onSave, onFlushReady, onDirtyChange, onDiscardReady, saveError, conflictDiskContent, recoveryNotice, onRetrySave, onResolveConflict, onDismissNotices, onDiscardRecovery }: CSVEditorAppProps) {
@@ -146,7 +158,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	const historyRef = useRef<HistoryState>(createHistory());
 	// Malformed-CSV findings from the initial parse (observational only).
 	const [csvDiagnostics, setCsvDiagnostics] = useState<CsvDiagnostic[]>(() => parsedCSV.diagnostics);
-	const [diagnosticsDismissed, setDiagnosticsDismissed] = useState(false);
+	// A manual save of a file with warnings asks once; the banner's
+	// "Save anyway" is itself the confirmation.
+	const [normalizeConfirmed, setNormalizeConfirmed] = useState(false);
+	const [confirmingNormalize, setConfirmingNormalize] = useState(false);
 
 	const clearRangeSelection = useCallback(() => {
 		selectionAnchor.current = null;
@@ -167,6 +182,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				save: onSave,
 				autoSave,
 				autoSaveDelay,
+				held: parsedCSV.diagnostics.length > 0,
 				onDirtyChange: (dirty) => {
 					setSaveStatus(dirty ? "Unsaved changes" : "Saved");
 					onDirtyChange?.(dirty);
@@ -249,8 +265,14 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 	useEffect(() => {
 		// eslint-disable-next-line react-hooks/set-state-in-effect -- An externally reloaded document has a new set of parser diagnostics.
 		setCsvDiagnostics(parsedCSV.diagnostics);
-		setDiagnosticsDismissed(false);
 	}, [parsedCSV]);
+
+	// Pause auto-save while the file has formatting warnings, so a save never
+	// normalizes it without the user asking.
+	const hasFormattingWarnings = csvDiagnostics.length > 0;
+	useEffect(() => {
+		coordinator.setHeld(hasFormattingWarnings);
+	}, [coordinator, hasFormattingWarnings]);
 
 	const renderedColumns = useMemo(
 		() =>
@@ -295,8 +317,10 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 			onDirtyChange?.(true, csvText);
 			try {
 				await coordinator.saveNow(csvText);
+				return true;
 			} catch {
 				// Already logged by SaveCoordinator; rejection signals dirty-not-saved.
+				return false;
 			}
 		},
 		[buildCsvText, columns, coordinator, headerFieldCount, onDirtyChange, rows],
@@ -311,13 +335,29 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 		[buildCsvText, columns, coordinator, headerFieldCount, onDirtyChange],
 	);
 
+	/** Explicit save; once it succeeds the file is normalized and auto-save resumes. */
+	const saveAnyway = useCallback(async () => {
+		setConfirmingNormalize(false);
+		setNormalizeConfirmed(true);
+		if (await saveNow()) setCsvDiagnostics([]);
+	}, [saveNow]);
+
+	/** Toolbar / retry save: confirms once before normalizing a file with warnings. */
+	const requestManualSave = useCallback(() => {
+		if (hasFormattingWarnings && !normalizeConfirmed) {
+			setConfirmingNormalize(true);
+			return;
+		}
+		void saveAnyway();
+	}, [hasFormattingWarnings, normalizeConfirmed, saveAnyway]);
+
 	const handleRetrySave = useCallback(() => {
 		if (onRetrySave) {
 			onRetrySave();
 			return;
 		}
-		void saveNow();
-	}, [onRetrySave, saveNow]);
+		requestManualSave();
+	}, [onRetrySave, requestManualSave]);
 
 	/**
 	 * Capture the current grid state as a snapshot for the undo stack.
@@ -1285,9 +1325,7 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 				</div>
 				<button
 					type="button" className="mod-cta csv-save-button"
-					onClick={() => {
-						void saveNow();
-					}}
+					onClick={requestManualSave}
 				>
 					{autoSave ? "Save now" : "Save"}
 				</button>
@@ -1305,10 +1343,11 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					<button type="button" onClick={clearCell}>Clear</button>
 				</div>
 			)}
-			{!diagnosticsDismissed && csvDiagnostics.length > 0 && (
+			{hasFormattingWarnings && (
 				<div className="csv-diagnostics-warning" role="alert">
 					<span>
 						Found {csvDiagnostics.length} formatting {csvDiagnostics.length === 1 ? "issue" : "issues"} in this file.
+						{autoSave ? " Auto-save is paused for this file." : ""} {normalizeSummary(csvDiagnostics)}
 						{csvDiagnostics.slice(0, 3).map((d, i) => (
 							<span key={i}>
 								{" "}
@@ -1316,8 +1355,8 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 							</span>
 						))}
 					</span>
-					<button type="button" onClick={() => setDiagnosticsDismissed(true)}>
-						Dismiss
+					<button type="button" onClick={() => void saveAnyway()}>
+						Save anyway
 					</button>
 				</div>
 			)}
@@ -1413,6 +1452,14 @@ export default function CSVEditorApp({ initialData, delimiter, autoSave, autoSav
 					</CellMenu>,
 					portalHost,
 				)}
+			{portalHost && confirmingNormalize && createPortal(
+				<NormalizeConfirmDialog
+					summary={`This file has formatting issues. ${normalizeSummary(csvDiagnostics)}`}
+					onCancel={() => setConfirmingNormalize(false)}
+					onConfirm={() => void saveAnyway()}
+				/>,
+				portalHost,
+			)}
 			{portalHost && renamingColumn && createPortal(
 				<RenameColumnDialog initialName={renamingColumn.headerValue} onCancel={closeRenameDialog} onSave={submitHeaderRename} />,
 				portalHost,

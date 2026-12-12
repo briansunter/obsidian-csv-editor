@@ -14,6 +14,38 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+describe("SaveCoordinator held (formatting warnings)", () => {
+	it("does not auto-save or flush while held, but an explicit saveNow writes", async () => {
+		vi.useFakeTimers();
+		const save = vi.fn(() => Promise.resolve());
+		const coordinator = new SaveCoordinator({ save, autoSave: true, autoSaveDelay: 10, held: true });
+		coordinator.schedule("edit");
+		vi.advanceTimersByTime(100);
+		await coordinator.flush();
+		expect(save).not.toHaveBeenCalled();
+		expect(coordinator.isDirty()).toBe(true);
+		expect(coordinator.isHeld()).toBe(true);
+
+		await coordinator.saveNow("explicit");
+		expect(save).toHaveBeenCalledWith("explicit");
+		expect(coordinator.isDirty()).toBe(false);
+	});
+
+	it("resuming schedules the pending edit", async () => {
+		vi.useFakeTimers();
+		const save = vi.fn(() => Promise.resolve());
+		const coordinator = new SaveCoordinator({ save, autoSave: true, autoSaveDelay: 10, held: true });
+		coordinator.schedule("edit");
+		coordinator.setHeld(false);
+		vi.advanceTimersByTime(20);
+		await vi.waitFor(() => expect(save).toHaveBeenCalledWith("edit"));
+		coordinator.setHeld(true);
+		coordinator.schedule("later");
+		vi.advanceTimersByTime(20);
+		expect(save).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe("SaveCoordinator", () => {
 	it("still writes a newer snapshot when the older in-flight save fails", async () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);

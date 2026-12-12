@@ -28,6 +28,8 @@ export interface SaveCoordinatorOptions {
 	autoSave: boolean;
 	autoSaveDelay: number;
 	onDirtyChange?: (dirty: boolean) => void;
+	/** Start with automatic saving held (see {@link SaveCoordinator.setHeld}). */
+	held?: boolean;
 }
 
 export class SaveCoordinator {
@@ -44,8 +46,15 @@ export class SaveCoordinator {
 	private readonly onDirtyChange?: (dirty: boolean) => void;
 	/** Most recent save failure, or null once a save has succeeded again. */
 	lastError: unknown = null;
+	/**
+	 * When held, edits only mark dirty: no debounced save and flush() does not
+	 * write. Only an explicit saveNow() writes. Used while a file has parser
+	 * warnings so a save never normalizes it without the user asking.
+	 */
+	private held = false;
 
 	constructor(opts: SaveCoordinatorOptions) {
+		this.held = opts.held ?? false;
 		this.save = opts.save;
 		this.autoSave = opts.autoSave;
 		this.autoSaveDelay = opts.autoSaveDelay;
@@ -57,7 +66,7 @@ export class SaveCoordinator {
 		this.pending = text;
 		this.pendingSeq++;
 		this.onDirtyChange?.(true);
-		if (!this.autoSave) return;
+		if (!this.autoSave || this.held) return;
 		window.clearTimeout(this.timer);
 		this.timer = window.setTimeout(() => this.kick(), this.autoSaveDelay);
 	}
@@ -74,7 +83,30 @@ export class SaveCoordinator {
 	/** Wait until the latest pending snapshot (and any in-flight save) completes. */
 	async flush(): Promise<void> {
 		this.clearTimer();
+		if (this.held) {
+			// Let an in-flight explicit save finish; keep later edits dirty.
+			if (this.inFlight !== null) await this.inFlight;
+			return;
+		}
 		await this.drain();
+	}
+
+	/** Hold or resume automatic saving. Resuming schedules any pending edit. */
+	setHeld(held: boolean): void {
+		if (this.held === held) return;
+		this.held = held;
+		if (held) {
+			this.clearTimer();
+			return;
+		}
+		if (this.pending !== null && this.autoSave) {
+			window.clearTimeout(this.timer);
+			this.timer = window.setTimeout(() => this.kick(), this.autoSaveDelay);
+		}
+	}
+
+	isHeld(): boolean {
+		return this.held;
 	}
 
 	/** Flush and map the resolve/reject outcome to a discriminated result. */
