@@ -10,76 +10,133 @@ CSV Editor plugin styles
 
 .csv-editor-container {
 	height: 100%;
+	min-height: 0;
 	display: flex;
 	flex-direction: column;
+	container: csv-editor / inline-size;
 }
 
-.csv-editor-toolbar {
+.csv-editor-toolbar,
+.csv-find {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
-	gap: 6px 12px;
-	padding: 8px 12px;
+	gap: 6px;
+	padding: 7px 10px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
+	font-size: var(--font-ui-small, 13px);
+}
+
+.csv-history-controls {
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	padding-inline-end: 6px;
+	border-inline-end: 1px solid var(--background-modifier-border);
 }
 
 .csv-editor-actions {
-	display: flex;
-	flex: 1 1 auto;
-	min-width: 0;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: 8px;
+	display: contents;
 }
 
-.csv-editor-toolbar button {
-	border: 1px solid var(--background-modifier-border);
-	border-radius: 6px;
-	background: var(--interactive-normal);
-	color: var(--text-normal);
-	padding: 6px 10px;
+.csv-editor-toolbar button,
+.csv-find button {
+	flex: 0 0 auto;
+	min-height: 30px;
+	padding: 4px 10px;
+	border-radius: var(--radius-s, 6px);
+	font-size: inherit;
 	cursor: pointer;
 }
 
-.csv-editor-toolbar button:hover:not(:disabled),
-.csv-editor-toolbar button:active:not(:disabled) {
-	background: var(--interactive-hover);
+.csv-editor-container .csv-icon-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 30px;
+	padding: 4px;
+	border: 0;
+	box-shadow: none;
+	background: transparent;
+	color: var(--text-muted);
 }
 
-.csv-editor-toolbar button:disabled {
-	opacity: 0.5;
+.csv-editor-container .csv-icon-button:hover:not(:disabled),
+.csv-editor-container .csv-icon-button:active:not(:disabled) {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.csv-editor-container .csv-icon-button[aria-expanded="true"] {
+	background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+	color: var(--text-accent);
+}
+
+.csv-editor-container button:disabled {
+	opacity: 0.42;
 	cursor: default;
 }
 
+.csv-editor-container button:focus-visible,
+.csv-editor-container select:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
 .csv-group-control {
-	display: inline-flex;
+	display: flex;
+	flex: 1 1 10em;
+	min-width: 0;
 	align-items: center;
 	gap: 6px;
-	min-width: 0;
+	margin-inline-start: 4px;
 	color: var(--text-muted);
-	font-size: var(--font-ui-small);
+}
+
+.csv-group-control span {
+	white-space: nowrap;
 }
 
 .csv-group-control select {
+	flex: 1;
 	min-width: 0;
-	max-width: 12em;
+	max-width: 14em;
+	height: 30px;
+	font-size: inherit;
+	text-overflow: ellipsis;
 }
 
-.csv-editor-toolbar .csv-save-button {
+.csv-find-toggle {
 	margin-inline-start: auto;
-	background: var(--interactive-accent);
-	color: var(--text-on-accent);
 }
 
-.csv-editor-toolbar .csv-save-button:hover:not(:disabled) {
-	background: var(--interactive-accent-hover);
+.csv-find {
+	flex-wrap: nowrap;
+	gap: 2px;
+	background: var(--background-primary);
+}
+
+.csv-find input[type="search"] {
+	flex: 1;
+	width: 0;
+	min-width: 0;
+	font-size: inherit;
+}
+
+.csv-find-count {
+	margin-inline: 6px;
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 12px);
+	white-space: nowrap;
 }
 
 .csv-grid-summary {
 	display: flex;
-	gap: 12px;
-	padding: 4px 12px;
+	flex-wrap: wrap;
+	gap: 3px 12px;
+	padding: 6px 10px;
 	border-top: 1px solid var(--background-modifier-border);
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller, 12px);
@@ -88,6 +145,68 @@ CSV Editor plugin styles
 
 .csv-save-status {
 	margin-inline-start: auto;
+}
+
+.csv-range-size {
+	color: var(--text-accent);
+}
+
+@container csv-editor (width < 800px) {
+	.csv-group-control span span {
+		display: none;
+	}
+	.csv-group-control {
+		flex-basis: 6em;
+	}
+}
+
+@container csv-editor (width < 640px) {
+	.csv-editor-toolbar {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
+		gap: 6px 4px;
+		padding-inline: 6px;
+	}
+	.csv-editor-actions {
+		display: flex;
+		gap: 4px;
+		grid-column: 1 / -1;
+		grid-row: 2;
+		flex-wrap: wrap;
+	}
+	.csv-editor-actions button {
+		flex: 1 1 auto;
+		padding-inline: 4px;
+	}
+	.csv-group-control {
+		margin: 0;
+	}
+	.csv-group-control select {
+		max-width: none;
+		padding-inline: 6px;
+	}
+	.csv-history-controls {
+		border: 0;
+		padding: 0;
+	}
+	.csv-find {
+		padding-inline: 6px;
+	}
+}
+
+@container csv-editor (width < 370px) {
+	.csv-group-control span {
+		display: none;
+	}
+}
+
+@media (pointer: coarse) {
+	.csv-editor-container :is(button, select, input[type="search"]) {
+		min-height: 38px;
+	}
+	.csv-editor-container .csv-icon-button {
+		min-width: 36px;
+	}
 }
 
 .csv-editor-container [role="alert"] {
@@ -120,16 +239,40 @@ CSV Editor plugin styles
 
 .csv-editor-grid .rdg {
 	height: 100%;
+	border: 0;
 }
 
 .csv-sheet-tabs {
 	display: flex;
 	flex: 0 0 auto;
-	overflow-x: auto;
+	align-items: end;
 	gap: 2px;
 	padding: 4px 8px 0;
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
+}
+
+.csv-sheet-tabs input[type="search"] {
+	min-width: 0;
+	width: clamp(6em, 24%, 12em);
+	margin: 0 4px 4px;
+	height: 26px;
+	font-size: var(--font-ui-small, 13px);
+}
+
+.csv-tab-list {
+	display: flex;
+	min-width: 0;
+	gap: 2px;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+
+.csv-tab-list > span {
+	padding: 6px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small, 13px);
+	white-space: nowrap;
 }
 
 .csv-sheet-tabs button {
@@ -146,6 +289,14 @@ CSV Editor plugin styles
 	padding: 6px 12px;
 }
 
+.csv-sheet-tabs button span {
+	padding-inline-start: 6px;
+	color: var(--text-muted);
+	font-weight: normal;
+	font-size: var(--font-ui-smaller, 12px);
+	font-variant-numeric: tabular-nums;
+}
+
 .csv-sheet-tabs button.is-active {
 	background: var(--background-primary);
 	border-bottom-color: var(--interactive-accent);
@@ -154,7 +305,9 @@ CSV Editor plugin styles
 }
 
 .csv-empty-state {
-	padding: 16px;
+	grid-column: 1 / -1;
+	text-align: center;
+	padding: 32px 12px;
 	color: var(--text-muted);
 }
 
@@ -233,17 +386,34 @@ CSV Editor plugin styles
 	--rdg-checkbox-focus-color: var(--interactive-accent);
 }
 
-/* Edit cell styling */
-.csv-editor-container .rdg .rdg-editor-container > input,
+/* Let the editor grow over adjacent rows without changing the grid geometry. */
+.csv-editor-container .rdg .rdg-editor-container {
+	overflow: visible;
+	z-index: 1;
+	align-content: start;
+}
+
 .csv-editor-container .rdg .rdg-editor-container > textarea {
-	background: var(--background-primary-alt);
+	position: absolute;
+	inset-block-start: 0;
+	inset-inline-start: 0;
+	background: var(--background-primary);
 	color: var(--text-normal);
-	border: none;
+	border: 0;
+	border-radius: 0;
+	box-shadow: 0 0 0 2px var(--interactive-accent);
+	resize: none;
 	outline: none;
+	display: block;
 	width: 100%;
-	height: 100%;
-	padding: 0 8px;
-	font-size: inherit;
+	height: auto;
+	min-height: 100%;
+	max-height: 8em;
+	field-sizing: content;
+	padding: 7px 8px;
+	font: inherit;
+	line-height: 20px;
+	white-space: pre-wrap;
 }
 
 /* Header cell text color */
@@ -308,9 +478,23 @@ CSV Editor plugin styles
 	margin: 4px 0;
 }
 
-/* Range selection highlight */
-.csv-editor-container .rdg .cell-in-range {
-	background-color: var(--text-selection);
+/* Paint the full cell, even when it is empty. Keep the active outline visible. */
+.csv-editor-container .rdg [role="gridcell"]:has(.cell-in-range) {
+	background: color-mix(in srgb, var(--interactive-accent) 16%, var(--background-primary));
+}
+
+.csv-editor-container .rdg [role="gridcell"]:has(.csv-find-hit) {
+	background: color-mix(in srgb, var(--text-warning) 18%, var(--background-primary));
+}
+
+.csv-editor-container .rdg [aria-selected="true"]:has(.csv-find-hit) {
+	background: color-mix(in srgb, var(--interactive-accent) 24%, var(--background-primary));
+	font-weight: 600;
+}
+
+.csv-editor-container .rdg :is(.cell-in-range, .csv-find-hit) {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 @layer rdg {
   @layer Defaults,
@@ -756,6 +940,7 @@ CSV Editor plugin styles
 
 .csv-mobile-toolbar {
 	display: flex;
+	align-items: center;
 	gap: 6px;
 	padding: 6px 10px;
 	overflow-x: auto;
@@ -763,6 +948,11 @@ CSV Editor plugin styles
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	scrollbar-width: none;
+}
+
+.csv-mobile-toolbar span {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small, 13px);
 }
 
 .csv-mobile-toolbar::-webkit-scrollbar {

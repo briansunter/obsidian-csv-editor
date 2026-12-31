@@ -165,6 +165,8 @@ function numericValue(value: string): number | null {
 	return Number.isFinite(n) ? n : null;
 }
 
+const textCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 /**
  * Compare two non-empty cell values for sorting. Numbers sort before text
  * and compare numerically (decimals, negatives, exponents); text uses a
@@ -181,7 +183,7 @@ export function compareCellValues(a: string, b: string): number {
 	} else if (an !== null || bn !== null) {
 		return an !== null ? -1 : 1;
 	} else {
-		const text = a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+		const text = textCollator.compare(a, b);
 		if (text !== 0) return text;
 	}
 	return a < b ? -1 : 1;

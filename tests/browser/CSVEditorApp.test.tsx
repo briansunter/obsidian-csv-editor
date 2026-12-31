@@ -50,7 +50,7 @@ it("Delete clears the selected cell in the real grid without opening an editor",
 	await user.click(screen.getByText("Alice"));
 	await user.keyboard("{Delete}");
 	await waitFor(() => expect(screen.queryByText("Alice")).not.toBeInTheDocument());
-	expect(document.querySelector("input.csv-cell-input")).toBeNull();
+	expect(document.querySelector("textarea.csv-cell-input")).toBeNull();
 	await user.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\n,30,NYC\nBob,25,LA"));
 });
@@ -60,7 +60,7 @@ it("the save command includes text still open in a cell editor", async () => {
 	const { user, onSave } = renderApp({ onCommandsReady: (c) => { commands = c; } });
 	await user.dblClick(screen.getByText("Alice"));
 	const input = await waitFor(() => {
-		const el = document.querySelector<HTMLInputElement>("input.csv-cell-input");
+		const el = document.querySelector<HTMLTextAreaElement>("textarea.csv-cell-input");
 		expect(el).not.toBeNull();
 		return el!;
 	});
@@ -88,7 +88,7 @@ it("flush commits text still open in a cell editor", async () => {
 	const { user, onSave } = renderApp({ onFlushReady: (f) => { flush = f; } });
 	await user.dblClick(screen.getByText("Alice"));
 	const input = await waitFor(() => {
-		const el = document.querySelector<HTMLInputElement>("input.csv-cell-input");
+		const el = document.querySelector<HTMLTextAreaElement>("textarea.csv-cell-input");
 		expect(el).not.toBeNull();
 		return el!;
 	});
@@ -618,4 +618,114 @@ it("keeps toolbar controls inside a narrow pane with long column names", async (
 	for (const control of Array.from(toolbar.querySelectorAll("button, select"))) {
 		expect(control.getBoundingClientRect().right).toBeLessThanOrEqual(pane.getBoundingClientRect().right + 1);
 	}
+});
+
+it("finds virtualized matches, keeps focus while stepping, and returns to the selected cell", async () => {
+	const data = Array.from({ length: 1200 }, (_, i) => `${i},${i === 1199 ? "Last match" : i === 1 ? "First MATCH" : "other"}`);
+	const { user, onSave } = renderApp({ initialData: ["Number,Text", ...data].join("\n"), autoSave: true });
+	await user.click(await screen.findByRole("gridcell", { name: "0" }));
+	await user.keyboard("{Control>}f{/Control}");
+	const search = await screen.findByRole("searchbox");
+	await user.type(search, "match");
+	expect(screen.getByText("1 of 2")).toBeInTheDocument();
+	await user.keyboard("{Enter}");
+	const last = await screen.findByRole("gridcell", { name: "Last match" });
+	await waitFor(() => expect(screen.getByRole("grid").scrollTop).toBeGreaterThan(30000));
+	expect(search).toHaveFocus();
+	expect(last).toHaveAttribute("aria-selected", "true");
+	await user.keyboard("{Escape}");
+	expect(last).toHaveFocus();
+	expect(screen.queryByRole("searchbox")).toBeNull();
+	expect(onSave).not.toHaveBeenCalled();
+});
+
+it("clears a right-clicked range as a single undoable action", async () => {
+	const { user } = renderApp();
+	await user.click(await screen.findByRole("gridcell", { name: "Alice" }));
+	await user.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+	const inside = screen.getByRole("gridcell", { name: "25" });
+	fireEvent.mouseDown(inside, { button: 2 });
+	fireEvent.contextMenu(inside);
+	await user.click(screen.getByRole("menuitem", { name: "Clear range" }));
+	expect(screen.getAllByRole("gridcell").map(c => c.textContent)).toEqual(["", "", "NYC", "", "", "LA"]);
+	await user.click(screen.getByRole("button", { name: "Undo" }));
+	expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+	expect(screen.getByText("Alice")).toBeInTheDocument();
+	expect(screen.getByText("25")).toBeInTheDocument();
+});
+
+it("edits a quoted multiline cell without flattening it or changing the surrounding file", async () => {
+	const { user, onSave } = renderApp({ initialData: 'Name,Notes\nAlice,"one\r\ntwo"\nBob,keep' });
+	await user.dblClick(await screen.findByRole("gridcell", { name: "one two" }));
+	const editor = await screen.findByRole("textbox", { name: "Edit row 1, column 2" });
+	expect(editor).toHaveValue("one\ntwo");
+	await user.keyboard("{Control>}{End}{/Control}{Alt>}{Enter}{/Alt}three{Tab}");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	expect(onSave).toHaveBeenLastCalledWith('Name,Notes\nAlice,"one\r\ntwo\r\nthree"\nBob,keep');
+});
+
+it("selects the only match before Escape or a subsequent delete", async () => {
+	const { user, onSave } = renderApp();
+	const alice = await screen.findByRole("gridcell", { name: "Alice" });
+	await user.click(alice);
+	await user.keyboard("{Control>}f{/Control}bob");
+	const bob = screen.getByRole("gridcell", { name: "Bob" });
+	await waitFor(() => expect(bob).toHaveAttribute("aria-selected", "true"));
+	expect(screen.getByRole("searchbox")).toHaveFocus();
+	await user.click(alice);
+	await user.click(screen.getByRole("button", { name: "Next match" }));
+	await user.keyboard("{Escape}");
+	expect(bob).toHaveFocus();
+	await user.keyboard("{Delete}");
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	expect(onSave).toHaveBeenLastCalledWith("Name,Age,City\nAlice,30,NYC\n,25,LA");
+});
+
+it("restores the active cell to view on Escape after extending a long range", async () => {
+	const { user } = renderApp({ initialData: ["Name", ...Array.from({ length: 125 }, (_, i) => `entry${i}`)].join("\n") });
+	const first = await screen.findByRole("gridcell", { name: "entry0" });
+	await user.click(first);
+	const grid = screen.getByRole("grid");
+	for (let i = 0; i < 31; i++) fireEvent.keyDown(grid, { key: "ArrowDown", shiftKey: true });
+	await waitFor(() => expect(grid.scrollTop).toBeGreaterThan(300));
+	fireEvent.keyDown(grid, { key: "Escape" });
+	await waitFor(() => expect(grid.scrollTop).toBe(0));
+	expect(first).toHaveAttribute("aria-selected", "true");
+});
+
+it("keeps keyboard focus when tabbing out of a corner editor", async () => {
+	const { user } = renderApp();
+	await user.dblClick(await screen.findByRole("gridcell", { name: "LA" }));
+	await user.keyboard("Paris{Tab}");
+	await waitFor(() => expect(screen.getByRole("gridcell", { name: "Paris" })).toHaveFocus());
+	await user.keyboard("{ArrowUp}");
+	expect(screen.getByRole("gridcell", { name: "NYC" })).toHaveFocus();
+	await user.dblClick(screen.getByRole("gridcell", { name: "Alice" }));
+	await user.keyboard("{Shift>}{Tab}{/Shift}");
+	await waitFor(() => expect(screen.getByRole("gridcell", { name: "Alice" })).toHaveFocus());
+});
+
+it("flushes a multiline edit on close while preserving mixed record endings", async () => {
+	let flush!: () => Promise<void>;
+	const { user, onSave } = renderApp({
+		initialData: "Name,Age,City\r\nAlice,30,NYC\nBob,25,LA",
+		onFlushReady: (fn) => { flush = fn; },
+	});
+	await user.dblClick(await screen.findByRole("gridcell", { name: "Alice" }));
+	await user.keyboard("new{Alt>}{Enter}{/Alt}name");
+	expect(screen.getByRole("textbox")).toHaveFocus();
+	expect(onSave).not.toHaveBeenCalled();
+	await act(() => flush());
+	expect(onSave).toHaveBeenCalledExactlyOnceWith('Name,Age,City\r\n"new\nname",30,NYC\nBob,25,LA');
+});
+
+it("captures a focused draft before a sync event without forcing a manual save", async () => {
+	let commit!: () => void;
+	const onDirtyChange = vi.fn();
+	const { user, onSave } = renderApp({ onCommitEditorReady: (fn) => { commit = fn; }, onDirtyChange });
+	await user.dblClick(await screen.findByRole("gridcell", { name: "Alice" }));
+	await user.keyboard("draft");
+	act(commit);
+	expect(onDirtyChange).toHaveBeenCalledWith(true, "Name,Age,City\ndraft,30,NYC\nBob,25,LA");
+	expect(onSave).not.toHaveBeenCalled();
 });

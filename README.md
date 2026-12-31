@@ -26,22 +26,32 @@ For a manual installation:
 
 ![The Ethiopia tab filters the ledger while a range of cells is selected](./docs/sheet-tabs.png)
 
+## Finding and editing cells
+
+Use the magnifying glass or **Cmd/Ctrl+F** to find text in the current sheet. The search includes offscreen data cells, ignores case and follows the displayed row order. Press **Enter** or **Shift+Enter** to move through matches, then **Escape** to return to the grid.
+
+Sheet tabs show the number of rows in each group. When a column has more than 24 groups, use **Find tab** and press **Enter** to open the first match, or use **Show more** to browse. **All** returns to the full file.
+
+Select a range with Shift+Arrow or Shift+click. **Delete** or **Backspace** clears the selected cells. Use the toolbar **Undo** button to restore the entire range in one step. In a filtered sheet, hidden rows stay untouched.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
 |---|---|
+| Find in sheet | Cmd/Ctrl+F |
 | Move between cells | Arrow keys |
 | Edit cell | Enter, F2, or start typing |
 | Commit + move down | Enter |
 | Commit + move up | Shift+Enter |
+| Insert a line break while editing | Alt/Option+Enter |
 | Move to next/prev cell | Tab / Shift+Tab |
 | Extend selection | Shift+Arrow keys |
+| Clear selected cells | Delete or Backspace |
 | Copy selection | Cmd/Ctrl+C |
 | Cut selection | Cmd/Ctrl+X |
 | Paste at active cell | Cmd/Ctrl+V |
 | Undo | Cmd/Ctrl+Z |
 | Redo | Cmd/Ctrl+Shift+Z (or Cmd/Ctrl+Y) |
-| Clear selected cells | Delete / Backspace |
 | Clear range selection | Escape |
 
 Tab wraps to the next row at the end of a row; Shift+Tab wraps to the previous row at the start.
@@ -89,6 +99,8 @@ src/
   main.ts            # Plugin entry — registers the view and settings tab
   csvView.tsx        # FileView that renders React into the leaf
   CSVEditorApp.tsx   # Main grid component (react-data-grid wrapper)
+  SheetFind.tsx      # Find and navigate matches in the current sheet
+  SheetTabs.tsx      # Browse or search groups with row counts
   csvParser.ts       # RFC 4180 parse / serialize + delimiter sniffing
   clipboardUtils.ts  # Range / TSV helpers for copy/paste
   gridUtils.ts       # Tab navigation, row rebuild, cell-position helpers
@@ -113,7 +125,7 @@ The parser, clipboard, grid, and history modules are covered by unit tests under
 
 ## Mobile support
 
-The manifest enables the plugin on mobile. Range selection and the context menu support a mouse and keyboard. Touch users can use the system editing menu when editing cell text. Touch-only editing and external clipboard behavior still need verification on iOS and Android.
+On mobile, tap a cell and choose **Edit cell**. To select a rectangle, tap its first cell, choose **Select range**, then tap the opposite corner. Scroll the cell toolbar for row and column actions. Undo, redo, and search are available in the top toolbar. Use the system editing menu for cell text. Range selection and the context menu support a mouse and keyboard. Touch-only editing and external clipboard behavior still need verification on iOS and Android.
 
 ## License
 

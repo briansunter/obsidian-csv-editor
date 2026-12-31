@@ -1050,3 +1050,35 @@ describe("vault-scoped recovery", () => {
 		expect(readPersistedRecovery(brokenVault, path)).toBeUndefined();
 	});
 });
+
+it("asks before reinterpreting an open cell with manual save", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "a,b\n1,2");
+	const plugin = await makePlugin({ autoSave: false });
+	const view = await openFile(plugin, vault, "a.csv");
+	await waitForStubContent("a,b\n1,2");
+	const prompt = vi.fn().mockResolvedValue("cancel");
+	view.promptSettingsSwitch = prompt;
+	stubStore().props.onCommitEditorReady(() => simulateEdit("a,b\n1,typed"));
+	plugin.settings.delimiter = ";";
+	await view.refresh();
+	expect(prompt).toHaveBeenCalledWith("a.csv", false);
+	expect(view.getPendingDraft()).toBe("a,b\n1,typed");
+	expect(vault.writes).toHaveLength(0);
+	expect(stubStore().props.delimiter).toBe(",");
+});
+
+it("keeps a live cell draft when another pane writes before blur", async () => {
+	const vault = makeFakeVault();
+	vault.seed("a.csv", "Name\nAlice");
+	const view = await openFile(await makePlugin({ autoSave: false }), vault, "a.csv");
+	await waitForStubContent("Name\nAlice");
+	const store = stubStore();
+	store.props.onCommitEditorReady(() => simulateEdit("Name\nlocal"));
+	vault.externalWrite("a.csv", "Name\nremote");
+	vault.emitModify(view.file!);
+	await vi.waitFor(() => expect(view.hasConflict()).toBe(true));
+	expect(view.getPendingDraft()).toBe("Name\nlocal");
+	expect(vault.content("a.csv")).toBe("Name\nremote");
+	expect(store.mounts).toBe(1);
+});

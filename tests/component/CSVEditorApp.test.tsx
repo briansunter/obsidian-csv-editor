@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // ─── Mock react-data-grid ─────────────────────────────────────────────────────
 // Stores the most-recently rendered DataGrid props so tests can invoke callbacks.
+const scrollToCell = vi.fn();
 let rdgProps: Record<string, any> = {};
 
 vi.mock("react-data-grid", () => {
@@ -17,6 +18,7 @@ vi.mock("react-data-grid", () => {
 			if (ref && typeof ref === "object") {
 				ref.current = {
 					element: gridEl.current,
+					scrollToCell,
 					selectCell: vi.fn(),
 				};
 			}
@@ -105,6 +107,7 @@ vi.mock("react-data-grid", () => {
 												ctrlKey: e.ctrlKey,
 												metaKey: e.metaKey,
 												altKey: e.altKey,
+												repeat: e.repeat,
 												preventDefault: vi.fn(),
 												preventGridDefault: vi.fn(),
 											},
@@ -127,6 +130,7 @@ vi.mock("react-data-grid", () => {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 import CSVEditorApp from "../../src/CSVEditorApp";
+import { parseCSV } from "../../src/csvParser";
 import { Platform } from "../../tests/mocks/obsidian";
 
 const CSV_3COL = "Name,Age,City\nAlice,30,NYC\nBob,25,LA";
@@ -1084,19 +1088,19 @@ describe("mobile toolbar", () => {
 
 	it("is hidden before any cell is selected", () => {
 		renderApp();
-		expect(screen.queryByText("+ Row above")).not.toBeInTheDocument();
+		expect(screen.queryByText("Insert row above")).not.toBeInTheDocument();
 	});
 
 	it("appears after a cell is mouse-downed", () => {
 		renderApp();
 		// fireEvent.mouseDown triggers onCellMouseDown + onSelectedCellChange in the mock
 		fireEvent.mouseDown(cell(0, 0));
-		expect(screen.getByText("+ Row above")).toBeInTheDocument();
-		expect(screen.getByText("+ Row below")).toBeInTheDocument();
-		expect(screen.getByText("Del row")).toBeInTheDocument();
-		expect(screen.getByText("+ Col left")).toBeInTheDocument();
-		expect(screen.getByText("+ Col right")).toBeInTheDocument();
-		expect(screen.getByText("Del col")).toBeInTheDocument();
+		expect(screen.getByText("Insert row above")).toBeInTheDocument();
+		expect(screen.getByText("Insert row below")).toBeInTheDocument();
+		expect(screen.getByText("Delete row")).toBeInTheDocument();
+		expect(screen.getByText("Insert column left")).toBeInTheDocument();
+		expect(screen.getByText("Insert column right")).toBeInTheDocument();
+		expect(screen.getByText("Delete column")).toBeInTheDocument();
 		expect(screen.getByText("Clear")).toBeInTheDocument();
 
 	});
@@ -1104,7 +1108,7 @@ describe("mobile toolbar", () => {
 	it("mobile Insert row above works", () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("+ Row above"));
+		fireEvent.click(screen.getByText("Insert row above"));
 		// State update is synchronous inside fireEvent — rows array should grow
 		expect(rdgProps.rows).toHaveLength(3);
 	});
@@ -1112,35 +1116,35 @@ describe("mobile toolbar", () => {
 	it("mobile Insert row below works", () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("+ Row below"));
+		fireEvent.click(screen.getByText("Insert row below"));
 		expect(rdgProps.rows).toHaveLength(3);
 	});
 
-	it("mobile Del row works", () => {
+	it("mobile Delete row works", () => {
 		renderApp({ initialData: "Name\nAlice\nBob\nCarol" });
 		fireEvent.mouseDown(cell(0, 0));
-		fireEvent.click(screen.getByText("Del row"));
+		fireEvent.click(screen.getByText("Delete row"));
 		expect(rdgProps.rows).toHaveLength(2);
 	});
 
 	it("mobile Insert column left works", () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.click(screen.getByText("+ Col left"));
+		fireEvent.click(screen.getByText("Insert column left"));
 		expect(rdgProps.columns).toHaveLength(4);
 	});
 
 	it("mobile Insert column right works", () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.click(screen.getByText("+ Col right"));
+		fireEvent.click(screen.getByText("Insert column right"));
 		expect(rdgProps.columns).toHaveLength(4);
 	});
 
-	it("mobile Del col works", () => {
+	it("mobile Delete column works", () => {
 		renderApp();
 		fireEvent.mouseDown(cell(0, 1));
-		fireEvent.click(screen.getByText("Del col"));
+		fireEvent.click(screen.getByText("Delete column"));
 		expect(rdgProps.columns).toHaveLength(2);
 	});
 
@@ -1562,4 +1566,183 @@ describe("headerless column persistence", () => {
 		expect(onSave).toHaveBeenLastCalledWith(expected);
 		await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved"));
 	});
+});
+
+describe("find in sheet", () => {
+	it("finds cells in display order, wraps in both directions and never writes", async () => {
+		const { user, onSave } = renderApp({ initialData: "Target,Group,Notes\nA,x,TARGET\nB,y,Target\nC,x,One target\nD,x" });
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+		await user.click(screen.getByRole("button", { name: "x" }));
+		act(() => rdgProps.onSortColumnsChange([{ columnKey: "col0", direction: "DESC" }]));
+		fireEvent.keyDown(cell(0, 0), { key: "f", metaKey: true });
+		const search = screen.getByRole("searchbox");
+		expect(search).toHaveFocus();
+		await user.type(search, "target");
+		expect(screen.getByText("1 of 2")).toBeInTheDocument();
+		expect(scrollToCell).toHaveBeenLastCalledWith({ rowIdx: 1, idx: 2 });
+		const col = rdgProps.columns[2];
+		expect(col.renderCell({ row: rdgProps.rows[1], column: col, rowIdx: 1 }).props.className).toBe("csv-find-hit");
+		expect(col.renderCell({ row: rdgProps.rows[0], column: col, rowIdx: 0 })).toBe("");
+		await user.keyboard("{Shift>}{Enter}{/Shift}");
+		expect(scrollToCell).toHaveBeenLastCalledWith({ rowIdx: 2, idx: 2 });
+		await user.keyboard("{Enter}");
+		expect(screen.getByText("1 of 2")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Next match" }));
+		expect(screen.getByText("2 of 2")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: "Previous match" }));
+		expect(screen.getByText("1 of 2")).toBeInTheDocument();
+		await user.keyboard("{Control>}f{/Control}");
+		expect(search).toHaveFocus();
+		expect((search as HTMLInputElement).selectionEnd).toBe(6);
+		await user.click(screen.getByRole("button", { name: "Close find" }));
+		expect(screen.getByRole("button", { name: "Find in sheet" })).toHaveFocus();
+		expect(onSave).not.toHaveBeenCalled();
+	});
+
+	it("handles missing results, escape, repeated toggles and composition", async () => {
+		const { user } = renderApp();
+		const button = screen.getByRole("button", { name: "Find in sheet" });
+		await user.click(button);
+		const search = screen.getByRole("searchbox");
+		await user.type(search, "missing");
+		await user.keyboard("{Enter}");
+		expect(screen.getByText("No matches")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+		fireEvent.keyDown(search, { key: "Escape", isComposing: true });
+		expect(search).toBeInTheDocument();
+		await user.keyboard("{Escape}");
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+		await user.click(button);
+		expect(screen.getByRole("searchbox")).toHaveValue("");
+		await user.click(button);
+		expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+	});
+});
+
+describe("range clearing", () => {
+	it("cuts exactly the displayed rectangle and restores it in one undo", () => {
+		renderApp();
+		fireEvent.mouseDown(cell(0, 1));
+		fireEvent.keyDown(cell(0, 1), { key: "ArrowDown", shiftKey: true });
+		fireEvent.keyDown(cell(0, 1), { key: "ArrowRight", shiftKey: true });
+		const setData = vi.fn();
+		fireEvent.cut(cell(0, 1), { clipboardData: { setData } });
+		expect(setData).toHaveBeenCalledWith("text/plain", "30\tNYC\n25\tLA");
+		expect(screen.getAllByRole("gridcell").map(c => c.textContent)).toEqual(["Alice", "", "", "Bob", "", ""]);
+		fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+		expect(screen.getAllByRole("gridcell").map(c => c.textContent)).toEqual(["Alice", "30", "NYC", "Bob", "25", "LA"]);
+	});
+
+	it("clears only visible cells, preserves jagged rows and undoes the entire edit", async () => {
+		const initialData = "Group,Name,Rating,Notes\nx,C,9\ny,D,1,keep\nx,A\nx,B,5,clear";
+		const { user, onSave } = renderApp({ initialData, autoSave: false });
+		await user.selectOptions(screen.getByLabelText("Tabs from column"), "0");
+		await user.click(screen.getByRole("button", { name: "x" }));
+		act(() => rdgProps.onSortColumnsChange([{ columnKey: "col1", direction: "ASC" }]));
+		const undo = screen.getByRole("button", { name: "Undo" });
+		const redo = screen.getByRole("button", { name: "Redo" });
+		expect(undo).toBeDisabled();
+		fireEvent.mouseDown(cell(0, 1));
+		fireEvent.click(cell(1, 3), { shiftKey: true });
+		expect(screen.getByRole("status")).toHaveTextContent("2 × 3 selected");
+		fireEvent.keyDown(cell(1, 3), { key: "Delete" });
+		expect(screen.getByRole("status")).not.toHaveTextContent("selected");
+		const save = screen.getByRole("button", { name: "Save" });
+		await user.click(save);
+		const after = "Group,Name,Rating,Notes\nx,C,9\ny,D,1,keep\nx,\nx,,,";
+		expect(onSave).toHaveBeenLastCalledWith(after);
+		await user.click(undo);
+		expect(undo).toBeDisabled();
+		await user.click(save);
+		expect(onSave).toHaveBeenLastCalledWith(initialData);
+		await user.click(redo);
+		expect(redo).toBeDisabled();
+		await user.click(save);
+		expect(onSave).toHaveBeenLastCalledWith(after);
+	});
+
+	it("supports escape and backspace, skips empty fields and ignores key repeat", () => {
+		renderApp({ initialData: "A,B\nx\ny,z" });
+		fireEvent.keyDown(cell(0, 1), { key: "Backspace" });
+		expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowDown", shiftKey: true });
+		fireEvent.keyDown(cell(0, 0), { key: "Escape" });
+		fireEvent.keyDown(cell(0, 0), { key: "Backspace" });
+		fireEvent.keyDown(cell(1, 0), { key: "Delete", repeat: true });
+		expect(cell(0, 0)).toHaveTextContent(/^$/);
+		expect(cell(1, 0)).toHaveTextContent("y");
+	});
+
+	it("clears the range from the context menu and hides mobile actions on a header", async () => {
+		(Platform as any).isMobile = true;
+		renderApp();
+		fireEvent.mouseDown(cell(0, 0));
+		fireEvent.click(screen.getByRole("button", { name: "Edit cell" }));
+		fireEvent.keyDown(cell(0, 0), { key: "ArrowRight", shiftKey: true });
+		fireEvent.contextMenu(cell(0, 0));
+		fireEvent.click(screen.getByRole("menuitem", { name: "Clear range" }));
+		expect(cell(0, 0)).toHaveTextContent(/^$/);
+		expect(cell(0, 1)).toHaveTextContent(/^$/);
+		act(() => rdgProps.onSelectedCellChange({ rowIdx: -1, column: { idx: 0 } }));
+		expect(screen.queryByRole("button", { name: "Edit cell" })).not.toBeInTheDocument();
+	});
+});
+
+it("bounds tab rendering, finds distant groups, and distinguishes literal tab labels", async () => {
+	const { user, onSave } = renderApp({ initialData: [
+		"Item,Name", "zero,", "one,All", "two,(empty)", "three, ", ...Array.from({ length: 100 }, (_, i) => `item-${i},G${i}`),
+	].join("\n") });
+	await user.selectOptions(screen.getByLabelText("Tabs from column"), "1");
+	const tabs = screen.getByRole("group", { name: "Sheet tabs" });
+	expect(tabs.querySelectorAll("button").length).toBeLessThan(30);
+	expect(screen.getByRole("button", { name: '"All"' })).toBeInTheDocument();
+	expect(screen.getByRole("button", { name: '"(empty)"' })).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Show more" }));
+	expect(screen.getByRole("button", { name: "G38" })).toBeInTheDocument();
+	const input = screen.getByRole("searchbox", { name: "Find tab" });
+	await user.type(input, "g98{Enter}");
+	expect(rdgProps.rows.map((row: any) => row.col0)).toEqual(["item-98"]);
+	await user.keyboard("{Escape}");
+	expect(screen.getByRole("button", { name: "G98" })).toHaveAttribute("aria-pressed", "true");
+	await user.type(input, "nothing{Enter}");
+	expect(screen.getByText("No matching tabs")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "All" }));
+	expect(input).toHaveValue("");
+	expect(rdgProps.rows).toHaveLength(104);
+	expect(onSave).not.toHaveBeenCalled();
+});
+
+it("selects and clears a rectangle with two taps, with an option to cancel", async () => {
+	(Platform as any).isMobile = true;
+	const { user } = renderApp();
+	await user.click(cell(1, 1));
+	await user.click(screen.getByRole("button", { name: "Select range" }));
+	await user.click(screen.getByRole("button", { name: "Cancel range" }));
+	expect(screen.queryByText("Tap the last cell")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Select range" }));
+	await user.click(cell(0, 0));
+	expect(screen.getByText("2 × 2 selected")).toBeInTheDocument();
+	await user.click(screen.getByRole("button", { name: "Clear range" }));
+	expect(screen.getAllByRole("gridcell").map(c => c.textContent)).toEqual(["", "", "NYC", "", "", "LA"]);
+	await user.click(screen.getByRole("button", { name: "Undo" }));
+	expect(cell(0, 0)).toHaveTextContent("Alice");
+});
+
+it("keeps an empty header and trailing row when deleting the only field in each", async () => {
+	const { user, onSave } = renderApp({ initialData: "Name\nA,keep\nB", autoSave: false });
+	fireEvent.contextMenu(cell(0, 0));
+	await user.click(screen.getByRole("menuitem", { name: "Delete column" }));
+	await user.click(screen.getByRole("button", { name: "Save" }));
+	// A bare first line retains the header. Only the final empty row needs quotes.
+	expect(onSave).toHaveBeenLastCalledWith('\nkeep\n""');
+	expect(parseCSV(onSave.mock.calls.at(-1)![0], ",")).toMatchObject({
+		headers: [""],
+		rows: [["keep"], [""]],
+	});
+});
+
+it("explains write conflicts without also showing a generic Retry action", () => {
+	renderApp({ saveError: new Error("conflict"), conflictDiskContent: "" });
+	expect(screen.getByRole("alert")).toHaveTextContent("Reload discards your edits");
+	expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });

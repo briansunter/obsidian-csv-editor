@@ -260,6 +260,7 @@ export class CSVEditorView extends FileView {
 			// Discarding is best-effort; the render below resets the slots.
 		}
 		this.flushPending = null;
+		this.commitEditor = null;
 		this.discardPending = null;
 		this.baseDiskContent = content;
 		this.saveError = null;
@@ -307,6 +308,7 @@ export class CSVEditorView extends FileView {
 		// Await any pending save BEFORE tearing down the React root to prevent data loss.
 		const flush = this.flushPending;
 		this.flushPending = null;
+		this.commitEditor = null;
 		this.discardPending = null;
 
 		this.closing = (async () => {
@@ -405,6 +407,7 @@ export class CSVEditorView extends FileView {
 			return;
 		}
 		if (reinterprets && prev && this.file) {
+			if (!prev.autoSave) this.commitEditor?.();
 			// Auto-save on: write pending edits first, as before. Auto-save off
 			// (or a save that cannot run): never save silently; ask instead.
 			if (prev.autoSave && this.flushPending) {
@@ -543,6 +546,7 @@ export class CSVEditorView extends FileView {
 
 		// The current disk baseline includes our own latest successful write.
 		if (newContent === this.baseDiskContent) return;
+		this.commitEditor?.();
 
 		// User edits win — do not overwrite unsaved work. Record the divergence
 		// as a conflict when the disk content differs from our baseline.
@@ -656,7 +660,6 @@ export class CSVEditorView extends FileView {
 		this.pendingNormalization = opts?.pendingNormalization ?? false;
 		this.declinedSettings = null;
 		this.held = this.pendingNormalization;
-		this.commitEditor = null;
 		this.editorCommands = null;
 		this.sessionId++;
 		if (opts?.clearConflict) {
@@ -679,6 +682,7 @@ export class CSVEditorView extends FileView {
 
 		const settings = this.plugin.settings;
 		this.flushPending = null;
+		this.commitEditor = null;
 		this.discardPending = null;
 		this.dirty = false;
 		this.renderedSettings = {
@@ -789,6 +793,7 @@ export class CSVEditorView extends FileView {
 		}
 		// Authorize replacing the disk version the user reviewed. A subsequent
 		// external edit is a new conflict. Queue the overwrite with ordinary saves.
+		this.commitEditor?.();
 		const draft = this.pendingDraft;
 		if (draft === null || !this.flushPending) return;
 		this.baseDiskContent = conflict.diskContent;
@@ -820,6 +825,7 @@ export class CSVEditorView extends FileView {
 			// Discarding is best-effort; flushPending is detached below.
 		}
 		this.flushPending = null;
+		this.commitEditor = null;
 		this.discardPending = null;
 		this.clearRecovery(file.path, content);
 		this.baseDiskContent = content;
